@@ -8,6 +8,12 @@ export type Project = {
   iconSrc?: typeof neptume
   iconClassName?: string
   description: string
+  label?: {
+    text: string
+    collaboration?: boolean
+    fontFamily?: string
+    image?: { src: string; alt: string; width: number; height: number }
+  }
   hoverDetail: string
   url: string
   articleUrl?: string
@@ -30,7 +36,12 @@ export const projects: Project[] = [
     iconText: 'MB',
     iconClassName: 'bg-zinc-950 text-white',
     description:
-      'A large-scale experiment testing whether deterministic repository maps help coding agents navigate unfamiliar codebases. With support from Rubric Labs.',
+      'A large-scale experiment testing whether deterministically generated repository maps help coding agents navigate and complete work in unfamiliar codebases.',
+    label: {
+      text: 'Michael Zoubkoff',
+      collaboration: true,
+      image: { src: '/rubric-labs.svg', alt: 'Rubric Labs', width: 2517, height: 303 },
+    },
     hoverDetail:
       'MapBench compares architecture, skeleton, and call-graph artifacts across 359 coding-agent trials, measuring task success, navigation speed, token use, and runtime.',
     url: 'https://www.map-bench.xyz/#mapbench',

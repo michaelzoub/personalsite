@@ -340,9 +340,39 @@ button { font:inherit; }
 .lede p a { color:var(--ink); text-decoration:underline; text-decoration-color:rgba(32,32,31,.26); text-underline-offset:2px; text-decoration-thickness:1px; transition:text-decoration-color 150ms ease,color 150ms ease; }
 .lede p a:hover { text-decoration-color:var(--ink); }
 .lede p .inline-text-link { color:var(--ink); }
+/* Intro, after nicofrey.ch: the lede rises in with a stagger that widens
+   down the page (delay .04s + .92s × (i/12)²), then each pixel highlight
+   (components/PixelFill) flashes once, 100ms apart. */
+.lede > .brand-mark, .lede-head, .lede-line, .editorial-surface { animation:lede-in 800ms cubic-bezier(.16,1,.3,1) backwards; }
+.lede-head { animation-delay:46ms; }
+.lede-line { display:block; }
+.lede-line:first-child { animation-delay:66ms; }
+.lede-line + .lede-line { animation-delay:97ms; }
+.lede > .brand-mark { animation-delay:40ms; }
+.editorial-surface { animation-delay:142ms; }
+@keyframes lede-in { from { opacity:0; transform:translateY(8px); } }
+
+.px-host { --px-bg:var(--ink); --px-on:var(--paper); isolation:isolate; animation:px-ink 450ms ease var(--px-at,0ms); }
+.px-fill { position:absolute; z-index:-1; display:grid; grid-template-columns:repeat(var(--cols),1fr); grid-template-rows:repeat(var(--rows),1fr); pointer-events:none; }
+/* Each pixel lit 250ms from its own delay; slight overlap hides seams between fractional cells. */
+.px { margin:0 -.3px -.3px 0; background:var(--px-bg); opacity:0; transition:opacity 0s step-end var(--d); animation:px-on 250ms linear calc(var(--px-at,0ms) + var(--d)); }
+@keyframes px-on { from, to { opacity:1; } }
+@keyframes px-ink { 44%, 56% { color:var(--px-on); } }
+.px-mark { position:relative; white-space:nowrap; }
+.px-mark .px-fill { left:0; right:0; bottom:3px; height:16px; }
+@media (prefers-reduced-motion:reduce) {
+  .lede > .brand-mark, .lede-head, .lede-line, .editorial-surface, .px-host, .px { animation:none; }
+}
 .lede-links { display:flex; align-items:center; gap:7px; color:var(--faint); }
 .lede-links a { position:relative; display:grid; place-items:center; width:18px; height:18px; border-radius:5px; color:inherit; transition:color 150ms ease,transform 150ms var(--ease-out); }
 .lede-links a::after { content:""; position:absolute; inset:-11px; border-radius:12px; }
+.lede-links .px-fill { inset:0; border-radius:3px; overflow:hidden; }
+@media (hover:hover) and (pointer:fine) {
+  .lede-links a.px-host:hover { color:var(--px-on); }
+  .lede-links a.px-host:hover .px { opacity:1; }
+}
+.lede-links a.px-host:focus-visible { color:var(--px-on); }
+.lede-links a.px-host:focus-visible .px { opacity:1; }
 .lede-links svg { width:13px; height:13px; transition:transform 150ms var(--ease-out); }
 .lede-links a:hover { color:var(--ink); transform:translateY(-1px); }
 .lede-links a:active { transform:scale(.96); }
@@ -583,6 +613,24 @@ button { font:inherit; }
 .index-row { display:grid; grid-template-columns:minmax(0,1fr) 96px; gap:48px; align-items:center; border-radius:var(--r-media); transform-origin:center; transition:transform 180ms var(--ease-out); }
 .index-row h3 { margin:0; color:var(--ink); font-size:15px; line-height:1.5; font-weight:500; letter-spacing:-.011em; }
 .index-row p { margin:8px 0 0; color:var(--muted); font-size:15px; line-height:1.55; letter-spacing:-.006em; }
+.index-entry > .index-row { row-gap:8px; }
+.project-label {
+  grid-column:1 / -1;
+  justify-self:start;
+  display:flex;
+  flex-wrap:wrap;
+  align-items:center;
+  gap:2px 8px;
+  padding:2px 8px;
+  border-radius:6px;
+  background:rgb(26 35 49 / 3.5%);
+  color:var(--muted);
+  font-size:15px;
+  font-weight:400;
+  line-height:1.5;
+}
+.project-label-image { display:flex; align-items:center; gap:8px; color:var(--faint); }
+.project-label-image img { width:auto; height:1.016cap; opacity:.62; }
 .index-row time { font-variant-numeric:tabular-nums; }
 .index-row:active { transform:scale(.98); transition-duration:120ms; }
 .index-row:focus-visible { outline:0; box-shadow:0 0 0 2px var(--paper),0 0 0 4px rgba(26,35,49,.2); }

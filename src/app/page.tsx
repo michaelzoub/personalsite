@@ -11,10 +11,11 @@ import { DotmCircular3 } from '@/components/ui/dotm-circular-3'
 import { BrandMark } from './components/BrandMark'
 import FarmInstrument from './components/FarmInstrument'
 import MapBenchPreview from './components/MapBenchPreview'
+import { PixelFill, PixelMark, pxHost } from './components/PixelFill'
 import { ProjectGlyph } from './components/ProjectGlyph'
 // import { ProjectPreview } from './components/ProjectPreview'
 import { useMagneticHighlight } from './components/useMagneticHighlight'
-import { assignTints } from './data/palette'
+import { assignTints, palette } from './data/palette'
 import { projects } from './data/projects'
 import { formatDate } from './utils/formatDate'
 
@@ -39,8 +40,9 @@ const personalFilters = ['Music', 'Future'] as const
 type Filter = (typeof filters)[number]
 
 const socials = [
-  { label: 'X', href: 'https://x.com/wenkafka', icon: FaXTwitter },
-  { label: 'GitHub', href: 'https://github.com/michaelzoub', icon: FaGithub },
+  // `fill` is the brand color the icon's pixel highlight flashes in.
+  { label: 'X', href: 'https://x.com/wenkafka', icon: FaXTwitter, fill: '#000000' },
+  { label: 'GitHub', href: 'https://github.com/michaelzoub', icon: FaGithub, fill: '#000000' },
 ]
 
 const writing = [{
@@ -270,17 +272,20 @@ export default function Home() {
         <div className="lede-head">
           <h1>Michael Zoubkoff</h1>
           <nav className="lede-links" aria-label="Social links">
-            {socials.map((item) => {
+            {socials.map((item, i) => {
               const Icon = item.icon
               return (
-                <a key={item.href} href={item.href} target="_blank" rel="noreferrer" aria-label={item.label}>
+                <a key={item.href} href={item.href} target="_blank" rel="noreferrer" aria-label={item.label} className="px-host" style={pxHost({ bg: item.fill, on: '#ffffff', at: 380 + i * 100 })}>
+                  <PixelFill cols={3} seed={11 + i} />
                   <Icon aria-hidden />
                 </a>
               )
             })}
           </nav>
         </div>
-        <p>Currently conducting independent research and experimenting with new ways of building software.</p>
+        <p>
+          <span className="lede-line">I conduct <PixelMark bg={palette[0].base} on="#ffffff" at={580} seed={3}>independent research</PixelMark> and experiment with new ways of building software.</span>
+        </p>
       </header>
 
       {/* Segmented control hidden for the index layout — uncomment to bring back Music / Future.
@@ -349,6 +354,22 @@ export default function Home() {
                               <p>{item.description}</p>
                             </div>
                             <ProjectGlyph id={item.id} />
+                            {item.label && (
+                              <span className="project-label" style={{ fontFamily: item.label.fontFamily }}>
+                                <span>{item.label.text}</span>
+                                {item.label.image && (
+                                  <span className="project-label-image">
+                                    {item.label.collaboration && (
+                                      <>
+                                        <span aria-hidden="true">×</span>
+                                        <span className="sr-only">in collaboration with</span>
+                                      </>
+                                    )}
+                                    <Image {...item.label.image} alt={item.label.image.alt} />
+                                  </span>
+                                )}
+                              </span>
+                            )}
                           </a>
                           <HoverShot id={item.id} active={hovered === item.id} />
                         </li>
