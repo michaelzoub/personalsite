@@ -16,11 +16,14 @@ const CELL = 8
 // a hole (an eye closing); `spark` half-fills a hole and lets it fade.
 type Kind = 'on' | 'ping' | 'blink' | 'spark'
 type Legend = Record<string, { kind: Kind; delay?: number }>
-type Glyph = { art: string[]; legend: Legend } | { spread: true } | { star: true }
+type Glyph = { art: string[]; legend: Legend } | { spread: true } | { star: true } | { tiles: true }
 
 const on = { '#': { kind: 'on' } } satisfies Legend
 
 const glyphs: Record<string, Glyph> = {
+  // MineReconstruct — a tight 3×3 grid of chunky tiles with three forest-green
+  // reconstruction blocks that pulse gently in sequence.
+  minereconstruct: { tiles: true },
   // MapBench — a map pin pings the ground, dots rippling out below its tip.
   mapbench: {
     art: [
@@ -138,6 +141,36 @@ function star() {
   )
 }
 
+// MineReconstruct tiles: a tight 3×3 grid of chunky rounded blocks (distinct
+// from the wide, hairline-linked peer mesh of `spread`). Three accent blocks
+// match the logo's green voxels and gently breathe in staggered sequence.
+const TILE = 14
+const GAP = 4
+const TILE_INSET = (COLS * CELL - (TILE * 3 + GAP * 2)) / 2
+const ACCENT_TILES: Record<string, number> = { '1,0': 0, '0,1': 900, '2,2': 1800 }
+function tiles() {
+  const rects: ReactNode[] = []
+  for (let r = 0; r < 3; r++) {
+    for (let c = 0; c < 3; c++) {
+      const delay = ACCENT_TILES[`${c},${r}`]
+      const isAccent = delay !== undefined
+      rects.push(
+        <rect
+          key={`${c}-${r}`}
+          className={isAccent ? 'g-tile-accent' : 'g-dot'}
+          style={isAccent && delay ? ({ '--d': `${delay}ms` } as CSSProperties) : undefined}
+          x={TILE_INSET + c * (TILE + GAP)}
+          y={TILE_INSET + r * (TILE + GAP)}
+          width={TILE}
+          height={TILE}
+          rx={2.5}
+        />,
+      )
+    }
+  }
+  return rects
+}
+
 function Svg({ children }: { children: ReactNode }) {
   return (
     <svg className="glyph" viewBox={`0 0 ${COLS * CELL} ${ROWS * CELL}`} aria-hidden="true">
@@ -152,6 +185,8 @@ export function ProjectGlyph({ id }: { id: string }) {
   if ('spread' in glyph) return <Svg>{spread()}</Svg>
 
   if ('star' in glyph) return <Svg>{star()}</Svg>
+
+  if ('tiles' in glyph) return <Svg>{tiles()}</Svg>
 
   return <Svg>{legendGlyph(glyph.art, glyph.legend)}</Svg>
 }

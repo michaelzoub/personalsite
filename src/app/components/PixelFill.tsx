@@ -1,4 +1,7 @@
-import type { CSSProperties, ReactNode } from 'react'
+'use client'
+
+import { useEffect, useMemo, useRef, type CSSProperties, type ReactNode } from 'react'
+import gsap from 'gsap'
 
 // A grid of square pixels behind a word or an icon. On cue, every pixel snaps
 // on after its own small random delay (0-140ms), stays 250ms, then snaps off
@@ -26,6 +29,110 @@ export function PixelFill({ cols, rows = 3, seed = 1 }: { cols: number; rows?: n
       {Array.from({ length: cols * rows }, (_, i) => (
         <span key={i} className="px" style={{ '--d': `${Math.round(rand() * SPREAD)}ms` } as CSSProperties} />
       ))}
+    </span>
+  )
+}
+
+// GSAP-driven GPU-composited left-to-right pixel ribbon for project labels.
+export function PixelLabel({
+  cols,
+  rows = 3,
+  seed = 1,
+  at,
+  colors,
+  on = '#ffffff',
+  className,
+  style,
+  children,
+}: {
+  cols: number
+  rows?: number
+  seed?: number
+  at: number
+  colors: readonly string[]
+  on?: string
+  className?: string
+  style?: CSSProperties
+  children: ReactNode
+}) {
+  const hostRef = useRef<HTMLSpanElement | null>(null)
+
+  const cells = useMemo(() => {
+    const rand = seeded(seed)
+    return Array.from({ length: cols * rows }, (_, i) => ({
+      col: i % cols,
+      jitter: rand(),
+      color: colors[Math.floor(rand() * colors.length)],
+    }))
+  }, [cols, rows, seed, colors])
+
+  useEffect(() => {
+    const host = hostRef.current
+    if (!host) return
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return
+
+    const ctx = gsap.context(() => {
+      const pxEls = host.querySelectorAll<HTMLElement>('.px-gsap')
+      const imgs = host.querySelectorAll<HTMLElement>('img')
+      const denom = Math.max(cols - 1, 1)
+      const sweepDelay = (i: number) => (cells[i].col / denom) * 0.24 + cells[i].jitter * 0.032
+
+      gsap.set(pxEls, { opacity: 0, force3D: true, willChange: 'opacity' })
+
+      const tl = gsap.timeline({
+        delay: at / 1000,
+        onComplete: () => {
+          gsap.set(pxEls, { clearProps: 'willChange' })
+          gsap.set(host, { clearProps: 'color' })
+          if (imgs.length) gsap.set(imgs, { clearProps: 'opacity,filter' })
+        },
+      })
+
+      tl.to(
+        pxEls,
+        {
+          opacity: 1,
+          duration: 0.14,
+          ease: 'power2.out',
+          stagger: sweepDelay,
+        },
+        0,
+      )
+        .to(host, { color: on, duration: 0.14, ease: 'power2.out' }, 0.05)
+        .to(
+          imgs,
+          { opacity: 1, filter: 'brightness(0) invert(1)', duration: 0.14, ease: 'power2.out' },
+          0.05,
+        )
+        .to(
+          pxEls,
+          {
+            opacity: 0,
+            duration: 0.18,
+            ease: 'power2.in',
+            stagger: sweepDelay,
+          },
+          0.26,
+        )
+        .to(host, { color: 'var(--muted)', duration: 0.22, ease: 'power2.inOut' }, 0.34)
+        .to(
+          imgs,
+          { opacity: 0.62, filter: 'brightness(1) invert(0)', duration: 0.22, ease: 'power2.inOut' },
+          0.34,
+        )
+    }, host)
+
+    return () => ctx.revert()
+  }, [at, cells, cols, on])
+
+  return (
+    <span ref={hostRef} className={className} style={style}>
+      <span className="px-fill" aria-hidden style={{ '--cols': cols, '--rows': rows } as CSSProperties}>
+        {cells.map((cell, i) => (
+          <span key={i} className="px-gsap" style={{ backgroundColor: cell.color }} />
+        ))}
+      </span>
+      {children}
     </span>
   )
 }

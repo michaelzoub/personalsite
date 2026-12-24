@@ -1,6 +1,6 @@
 'use client'
 
-import { useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
 import dynamic from 'next/dynamic'
 import Image from 'next/image'
 import Link from 'next/link'
@@ -11,7 +11,7 @@ import { DotmCircular3 } from '@/components/ui/dotm-circular-3'
 import { BrandMark } from './components/BrandMark'
 import FarmInstrument from './components/FarmInstrument'
 import MapBenchPreview from './components/MapBenchPreview'
-import { PixelFill, PixelMark, pxHost } from './components/PixelFill'
+import { PixelFill, PixelLabel, pxHost } from './components/PixelFill'
 import { ProjectGlyph } from './components/ProjectGlyph'
 // import { ProjectPreview } from './components/ProjectPreview'
 import { useMagneticHighlight } from './components/useMagneticHighlight'
@@ -68,15 +68,45 @@ const writing = [{
 // Lead with the current work, then keep the remaining artifacts on the same baseline.
 const selectedWork = [
   ...projects.filter((p) => p.id === 'mapbench'),
-  ...projects.filter((p) => p.id !== 'mapbench'),
+  ...projects.filter((p) => p.id === 'minereconstruct'),
+  ...projects.filter((p) => p.id !== 'mapbench' && p.id !== 'minereconstruct'),
 ]
+
+const labelPixels: Record<string, { at: number; seed: number; cols: number; colors: readonly string[] }> = {
+  mapbench: {
+    at: 560,
+    seed: 21,
+    cols: 20,
+    colors: [
+      '#09090b', '#09090b', '#09090b', '#09090b', '#09090b', '#09090b',
+      '#141417', '#141417', '#141417', '#141417', '#141417',
+      '#1e1e22', '#1e1e22', '#1e1e22',
+      '#ffffff', '#ffffff', '#e4e4e7',
+    ],
+  },
+  minereconstruct: {
+    at: 820,
+    seed: 37,
+    cols: 22,
+    colors: [
+      '#050506', '#050506', '#050506', '#050506', '#050506', '#050506', '#050506', '#050506',
+      '#0e0e11', '#0e0e11', '#0e0e11', '#0e0e11', '#0e0e11', '#0e0e11', '#0e0e11',
+      '#18181d', '#18181d', '#18181d', '#18181d', '#18181d',
+      '#3b82f6', '#60a5fa', '#7dd3fc', '#c9b458', '#ffffff',
+    ],
+  },
+}
 
 // One pass over both lists in reading order, so neighbors across the section break differ too.
 // Screenshots that lift out above the hovered project row. Writing never previews.
-// MapBench plays its live pipeline; the rest are stills.
+// MapBench plays its live pipeline; MineReconstruct plays its showcase video; the rest are stills.
 const previews: Record<string, string> = {
   rubicon: '/rubicon-hover.png',
   magic: '/magic-hover.png',
+}
+
+const videoPreviews: Record<string, string> = {
+  minereconstruct: 'https://github.com/michaelzoub/personalsite/releases/download/media/minereconstruct-preview.mp4',
 }
 
 // A random lean, kept off near-level so it always reads as tilted.
@@ -89,10 +119,30 @@ const SWING = { gain: .012, max: 4, stiffness: 260, damping: 11 }
 
 function HoverShot({ id, active }: { id: string; active: boolean }) {
   const anchorRef = useRef<HTMLSpanElement>(null)
+  const videoRef = useRef<HTMLVideoElement>(null)
   const [tilt, setTilt] = useState(0)
+  const [videoLoaded, setVideoLoaded] = useState(false)
+  const videoSrc = videoPreviews[id]
+
   useLayoutEffect(() => {
-    if (active) setTilt((tilts[id] ??= randomTilt()))
-  }, [active, id])
+    if (active) {
+      setTilt((tilts[id] ??= randomTilt()))
+      if (videoSrc) setVideoLoaded(true)
+    }
+  }, [active, id, videoSrc])
+
+  useEffect(() => {
+    const video = videoRef.current
+    if (!video || !videoSrc || !videoLoaded) return
+    if (active) {
+      video.play().catch(() => {})
+      return
+    }
+    const timer = window.setTimeout(() => {
+      video.pause()
+    }, 150)
+    return () => window.clearTimeout(timer)
+  }, [active, videoSrc, videoLoaded])
 
   // Follow the cursor while it is inside this row, like a stiff card with mass:
   // a spring drags it after the pointer with a little overshoot, and its own
@@ -150,18 +200,38 @@ function HoverShot({ id, active }: { id: string; active: boolean }) {
   }, [])
 
   const src = previews[id]
-  if (!src && id !== 'mapbench') return null
+  if (!src && !videoSrc && id !== 'mapbench') return null
+  const blueprintDims =
+    id === 'mapbench' ? '270×168.75'
+    : id === 'minereconstruct' ? '270×151.875'
+    : '220×137.5'
   return (
     // data-egg keeps the inspector from measuring the card at rest; in the egg
     // state it carries its own blueprint box instead, so the outline follows it.
     <span ref={anchorRef} className="hover-shot-anchor" data-egg aria-hidden="true" style={{ '--tilt': `${tilt.toFixed(1)}deg` } as CSSProperties}>
       <span className="hover-shot" data-kind={id} data-active={active}>
         <span className="hover-shot-photo">
-          {src ? <Image src={src} alt="" fill sizes="270px" /> : <MapBenchPreview playing={active} />}
+          {videoSrc ? (
+            videoLoaded ? (
+              <video
+                ref={videoRef}
+                muted
+                loop
+                playsInline
+                preload="auto"
+              >
+                <source src={videoSrc} type="video/mp4" />
+              </video>
+            ) : null
+          ) : src ? (
+            <Image src={src} alt="" fill sizes="270px" />
+          ) : (
+            <MapBenchPreview playing={active} />
+          )}
         </span>
       </span>
       <span className="hover-shot-bp" data-kind={id} data-active={active}>
-        <span>figure.hover-shot {id === 'mapbench' ? '270×168.75' : '220×137.5'}</span>
+        <span>figure.hover-shot {blueprintDims}</span>
       </span>
     </span>
   )
@@ -172,6 +242,7 @@ const tints = assignTints([...selectedWork, ...writing].map((item) => item.id))
 export default function Home() {
   const [filter, setFilter] = useState<Filter>('All')
   const [hovered, setHovered] = useState<string | null>(null)
+  const [mobilePreview, setMobilePreview] = useState<{ name: string; src: string } | null>(null)
   const filterRef = useRef<HTMLDivElement>(null)
   const pillRef = useRef<HTMLSpanElement>(null)
   const portfolioRef = useRef<HTMLDivElement>(null)
@@ -189,6 +260,15 @@ export default function Home() {
   const panes = { portfolio: portfolioRef, music: musicRef, future: futureRef }
 
   useMagneticHighlight(portfolioRef)
+
+  useEffect(() => {
+    if (!mobilePreview) return
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setMobilePreview(null)
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [mobilePreview])
 
   // One physical pill moves between every segment. Updating it in a layout
   // effect prevents the old button from flashing selected for a frame.
@@ -284,7 +364,7 @@ export default function Home() {
           </nav>
         </div>
         <p>
-          <span className="lede-line">I conduct <PixelMark bg={palette[0].base} on="#ffffff" at={580} seed={3}>independent research</PixelMark> and experiment with new ways of building software.</span>
+          <span className="lede-line">I conduct independent research and experiment with new ways of building software.</span>
         </p>
       </header>
 
@@ -354,23 +434,60 @@ export default function Home() {
                               <p>{item.description}</p>
                             </div>
                             <ProjectGlyph id={item.id} />
-                            {item.label && (
-                              <span className="project-label" style={{ fontFamily: item.label.fontFamily }}>
-                                <span>{item.label.text}</span>
-                                {item.label.image && (
-                                  <span className="project-label-image">
-                                    {item.label.collaboration && (
-                                      <>
-                                        <span aria-hidden="true">×</span>
-                                        <span className="sr-only">in collaboration with</span>
-                                      </>
-                                    )}
-                                    <Image {...item.label.image} alt={item.label.image.alt} />
-                                  </span>
-                                )}
-                              </span>
-                            )}
+                            {item.label &&
+                              (labelPixels[item.id] ? (
+                                <PixelLabel
+                                  className="project-label"
+                                  style={{ fontFamily: item.label.fontFamily }}
+                                  cols={labelPixels[item.id].cols}
+                                  rows={3}
+                                  seed={labelPixels[item.id].seed}
+                                  at={labelPixels[item.id].at}
+                                  colors={labelPixels[item.id].colors}
+                                >
+                                  <span>{item.label.text}</span>
+                                  {item.label.image && (
+                                    <span className="project-label-image">
+                                      {item.label.collaboration && (
+                                        <>
+                                          <span aria-hidden="true">×</span>
+                                          <span className="sr-only">in collaboration with</span>
+                                        </>
+                                      )}
+                                      <Image {...item.label.image} alt={item.label.image.alt} />
+                                    </span>
+                                  )}
+                                </PixelLabel>
+                              ) : (
+                                <span className="project-label" style={{ fontFamily: item.label.fontFamily }}>
+                                  <span>{item.label.text}</span>
+                                  {item.label.image && (
+                                    <span className="project-label-image">
+                                      {item.label.collaboration && (
+                                        <>
+                                          <span aria-hidden="true">×</span>
+                                          <span className="sr-only">in collaboration with</span>
+                                        </>
+                                      )}
+                                      <Image {...item.label.image} alt={item.label.image.alt} />
+                                    </span>
+                                  )}
+                                </span>
+                              ))}
                           </a>
+                          {videoPreviews[item.id] && (
+                            <button
+                              type="button"
+                              className="mobile-preview-trigger"
+                              onClick={() => setMobilePreview({ name: item.name, src: videoPreviews[item.id] })}
+                              aria-label={`Preview ${item.name} showcase video`}
+                            >
+                              <svg width="10" height="10" viewBox="0 0 10 10" fill="currentColor" aria-hidden="true">
+                                <path d="M2.5 1.8L8.5 5L2.5 8.2V1.8Z" />
+                              </svg>
+                              <span>Preview</span>
+                            </button>
+                          )}
                           <HoverShot id={item.id} active={hovered === item.id} />
                         </li>
                       )
@@ -412,6 +529,33 @@ export default function Home() {
           </div>
         </div>
       </div>
+
+      {mobilePreview && (
+        <div
+          className="mobile-video-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label={`${mobilePreview.name} preview`}
+          onClick={() => setMobilePreview(null)}
+        >
+          <div className="mobile-video-sheet" onClick={(event) => event.stopPropagation()}>
+            <div className="mobile-video-head">
+              <span>{mobilePreview.name}</span>
+              <button
+                type="button"
+                className="mobile-video-close"
+                onClick={() => setMobilePreview(null)}
+                aria-label="Close preview"
+              >
+                ×
+              </button>
+            </div>
+            <div className="mobile-video-frame">
+              <video src={mobilePreview.src} autoPlay muted loop playsInline />
+            </div>
+          </div>
+        </div>
+      )}
 
     </main>
   )

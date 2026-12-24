@@ -38,8 +38,7 @@ export const projects: Project[] = [
     description:
       'A large-scale experiment testing whether deterministically generated repository maps help coding agents navigate and complete work in unfamiliar codebases.',
     label: {
-      text: 'Michael Zoubkoff',
-      collaboration: true,
+      text: 'Supported by',
       image: { src: '/rubric-labs.svg', alt: 'Rubric Labs', width: 2517, height: 303 },
     },
     hoverDetail:
@@ -52,6 +51,29 @@ export const projects: Project[] = [
     previewAccent: 'from-stone-300/20 to-zinc-800/30',
     category: 'Engineering',
     year: '2026-09-22',
+    status: 'published',
+  },
+  {
+    id: 'minereconstruct',
+    name: 'MineReconstruct',
+    iconType: 'text',
+    iconText: 'MR',
+    iconClassName: 'bg-zinc-950 text-white',
+    description:
+      'An evaluation and reinforcement learning environment investigating whether multimodal agents can reconstruct explorable 3D interiors from reference images.',
+    label: {
+      text: 'Supported by',
+      image: { src: '/prime-intellect.svg', alt: 'Prime Intellect', width: 161, height: 21 },
+    },
+    hoverDetail:
+      'An evaluation and reinforcement learning environment investigating whether multimodal agents can reconstruct explorable 3D interiors from reference images.',
+    url: 'https://mine-reconstruct.xyz/',
+    buttonText: 'View environment',
+    buttonWidth: 'w-[136px]',
+    arrowPosition: 'pl-[106px]',
+    videoUrl: 'https://github.com/michaelzoub/personalsite/releases/download/media/minereconstruct-preview.mp4',
+    category: 'Engineering',
+    year: '2026-12-24',
     status: 'published',
   },
   {
