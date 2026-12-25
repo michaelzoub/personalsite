@@ -20,3 +20,5 @@ Check that requesting a small range returns HTTP 206 and a Content-Range header.
 The cabinet and floor use Poly Haven CC0 diffuse, OpenGL normal and roughness maps from [Wood Table 001](https://polyhaven.com/a/wood_table_001) and [Herringbone Parquet](https://polyhaven.com/a/herringbone_parquet). The sleeve is typeset in printing.ts from the track manifest. The small acknowledgments are abbreviated.
 
 Click the deck to look down and the sleeve to read it. Click the exposed rear sleeve or press Enter in sleeve view to change records. Click the front sleeve to return. Drag the volume knob up or down. Drag the stylus or vinyl toward the center to seek forward across the album. With the canvas focused, use Enter for the deck, S for the sleeve, Escape to step back, Space to play or pause, and the left and right arrows to skip.
+
+Same-origin audio enables live meters automatically. For external audio, enable CORS on the media host for the site origin, then set `NEXT_PUBLIC_PLAYER_MEDIA_CORS=true` before building to enable meters. Otherwise the player uses native audio playback.

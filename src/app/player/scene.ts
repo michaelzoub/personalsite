@@ -9,7 +9,7 @@ import {
   knobScalePrint,
 } from "./printing";
 import { RectAreaLightUniformsLib } from "three/examples/jsm/lights/RectAreaLightUniformsLib.js";
-import { createAlbum, radiusAt, records } from "./album";
+import { createAlbum, mediaRoot, radiusAt, records } from "./album";
 import {
   buildFirstPersonRig,
   type HandPoseId,
@@ -1389,8 +1389,12 @@ export function createPlayer(
   screenCanvas.width = 1024;
   screenCanvas.height = 192;
   const screenCtx = screenCanvas.getContext("2d")!;
-  audio.crossOrigin = "anonymous";
-  const meters = attachMeters(audio);
+  // Cross-origin Web Audio needs CORS. Keep native playback on plain media hosts.
+  const sameOrigin = new URL(mediaRoot, document.baseURI).origin === location.origin;
+  const useMeters = sameOrigin || process.env.NEXT_PUBLIC_PLAYER_MEDIA_CORS === "true";
+  if (useMeters) audio.crossOrigin = "anonymous";
+  else audio.removeAttribute("crossorigin");
+  const meters = useMeters ? attachMeters(audio) : undefined;
   const screenTex = new T.CanvasTexture(screenCanvas);
   screenTex.colorSpace = T.SRGBColorSpace;
   screenTex.anisotropy = 16;
@@ -1437,7 +1441,7 @@ export function createPlayer(
     screenPrint(screenCtx, {
       track: index + 1,
       time: [Math.floor(elapsed / 60), elapsed % 60].map(n => String(n).padStart(2, "0")).join(":"),
-      ...(active && meters.read()),
+      ...(active && meters?.read()),
     });
     screenTex.needsUpdate = true;
   }
@@ -2827,7 +2831,7 @@ export function createPlayer(
     cancelAnimationFrame(swapFrame);
     surfaces[alternate()].dispose();
     audio.removeEventListener("timeupdate", refreshTime);
-    meters.dispose();
+    meters?.dispose();
     playerRig.dispose();
     album.dispose();
     canvas.removeEventListener("pointerdown", down);
