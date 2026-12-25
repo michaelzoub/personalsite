@@ -7,6 +7,11 @@ import {
   type StyleId,
   type StyleParams,
 } from "./styles";
+import {
+  formatHour,
+  getLocalHour,
+  sampleTimeLighting,
+} from "../player/timeOfDay";
 import WoodDial from "./WoodDial";
 import StyleDial from "./StyleDial";
 import styles from "./lab.module.css";
@@ -35,6 +40,7 @@ export default function Lab({ covers }: { covers: string[] }) {
   const [ready, setReady] = useState(false);
   const [mode, setMode] = useState(0);
   const [style, setStyle] = useState<StyleId>("alien");
+  const [hour, setHour] = useState<number>(() => getLocalHour());
   const styleController = useRef<ReturnType<typeof createStyleController> | null>(
     null,
   );
@@ -44,6 +50,9 @@ export default function Lab({ covers }: { covers: string[] }) {
     },
     [],
   );
+  const applyVolumetric = useCallback((density: number, intensity: number) => {
+    styleController.current?.setVolumetric(density, intensity);
+  }, []);
   const [view, setView] = useState(0);
   const [status, setStatus] = useState("");
   const [interacting, setInteracting] = useState(false);
@@ -67,6 +76,9 @@ export default function Lab({ covers }: { covers: string[] }) {
   useEffect(() => {
     styleController.current?.apply(style);
   }, [style, frame?.scene]);
+  useEffect(() => {
+    styleController.current?.setTimeOfDay(hour);
+  }, [hour, frame?.scene]);
   // Pose changes mutate the existing camera. Keep the tracer and BVH alive.
   const revision =
     mode === 2 ? frame?.width + "x" + frame?.height : snapshot?.id;
@@ -220,7 +232,11 @@ export default function Lab({ covers }: { covers: string[] }) {
         )}
       </section>
       <WoodDial wood={frame?.wood} redraw={frame?.redraw} />
-      <StyleDial style={style} onApply={applyStyle} />
+      <StyleDial
+        style={style}
+        onApply={applyStyle}
+        onVolumetric={applyVolumetric}
+      />
       <footer>
         <span role="status">
           {!frame
@@ -230,6 +246,18 @@ export default function Lab({ covers }: { covers: string[] }) {
               : (STYLE_PRESETS.find((p) => p.id === style)?.subtitle ??
                 "WebGL 2 · MSAA · variance shadows")}
         </span>
+        <label>
+          Time
+          <input
+            type="range"
+            min="0"
+            max="23.95"
+            step="0.05"
+            value={hour}
+            onChange={(e) => setHour(Number(e.target.value))}
+          />
+          {formatHour(hour)} · {sampleTimeLighting(hour).label}
+        </label>
         <label style={{ visibility: mode && ready ? "visible" : "hidden" }}>
           WebGL split
           <input

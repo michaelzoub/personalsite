@@ -1,5 +1,6 @@
 import * as T from "three";
 import type { PlayerFrame } from "../player/scene";
+import { sampleTimeLighting } from "../player/timeOfDay";
 
 export type StyleId =
   | "studio"
@@ -70,14 +71,16 @@ export type StyleParams = {
   tiltShift: number;
   pixelScale: number;
   ditherStrength: number;
+  volumetricDensity: number;
+  volumetricIntensity: number;
 };
 
 export const DEFAULT_STYLE_PARAMS: Record<Exclude<StyleId, "studio">, Partial<StyleParams>> = {
   alien: {
-    exposure: 1.06,
-    envIntensity: 0.88,
-    keyLight: 0.4,
-    ambientLight: 0.3,
+    exposure: 1.12,
+    envIntensity: 0.96,
+    keyLight: 0.92,
+    ambientLight: 1.45,
     scanlines: 0.1,
     chromatic: 0.0004,
     curvature: 0.048,
@@ -135,6 +138,8 @@ export const DEFAULT_STYLE_PARAMS: Record<Exclude<StyleId, "studio">, Partial<St
 type LightSnapshot = {
   light: T.Light;
   color: T.Color;
+  groundColor?: T.Color;
+  position: T.Vector3;
   intensity: number;
   visible: boolean;
 };
@@ -163,7 +168,15 @@ const POST_FRAG = /* glsl */ `
   uniform float uBloomStrength;
   uniform float uTiltShift;
   uniform float uPixelScale;
+  uniform vec2 uPixelRes;
   uniform float uDitherStrength;
+  uniform vec2 uSunScreen;
+  uniform vec2 uLampScreen;
+  uniform vec3 uScatterColor;
+  uniform vec3 uLampColor;
+  uniform float uLampStrength;
+  uniform float uVolDensity;
+  uniform float uVolIntensity;
   varying vec2 vUv;
 
   float luma(vec3 c) {
@@ -288,34 +301,54 @@ const POST_FRAG = /* glsl */ `
       col += (hash12(gl_FragCoord.xy) - 0.5) * uGrain;
       col *= mix(1.0, smoothstep(1.16, 0.42, dist), uVignette);
     } else if (uStyle == 6) {
-      // THE LAST NIGHT — cinematic pixel-art rendering of the exact original scene:
-      // crisp virtual pixel grid + 4x4 Bayer dithering + selective high-res bloom on highlights
-      float pixelSize = max(1.0, floor((uResolution.y / 270.0) * uPixelScale));
-      vec2 grid = uResolution / pixelSize;
-      vec2 cell = floor(vUv * grid);
-      vec2 pUv = (cell + 0.5) / grid;
+      // THE LAST NIGHT — genuine low-res framebuffer rendered with NearestFilter upscaling:
+      // crisp pixelated silhouettes + 4x4 Bayer ordered dithering + quantized shading + selective highlight bloom
+      vec2 cell = floor(vUv * uPixelRes);
+      vec3 pCol = texture2D(tDiffuse, vUv).rgb;
 
-      vec3 pCol = texture2D(tDiffuse, pUv).rgb;
-
-      // Subtle 4x4 Bayer ordered dithering + color step quantization
+      // Subtle 4x4 Bayer ordered dithering + quantized tonal shading (preserving original colors)
       float d = (bayer4(cell) - 0.5) * uDitherStrength;
-      float levels = 14.0;
+      float levels = 18.0;
       pCol = floor(clamp(pCol + d, 0.0, 1.0) * levels + 0.5) / levels;
 
-      // Selective high-resolution cinematic bloom layered over the crisp pixels
-      vec3 bloom = vec3(0.0);
-      for (int i = -2; i <= 2; i++) {
-        for (int j = -2; j <= 2; j++) {
-          vec2 off = vec2(float(i), float(j)) * px * 3.0;
-          vec3 s = texture2D(tDiffuse, vUv + off).rgb;
-          bloom += max(s - vec3(0.74), vec3(0.0));
-        }
-      }
-      bloom /= 25.0;
+      // Selective subtle bloom on specular/lamp highlights
+      vec2 texel = 1.0 / max(uPixelRes, vec2(1.0));
+      vec3 bloom = (
+        texture2D(tDiffuse, vUv + vec2(-texel.x, -texel.y)).rgb +
+        texture2D(tDiffuse, vUv + vec2( texel.x, -texel.y)).rgb +
+        texture2D(tDiffuse, vUv + vec2(-texel.x,  texel.y)).rgb +
+        texture2D(tDiffuse, vUv + vec2( texel.x,  texel.y)).rgb
+      ) * 0.25;
+      bloom = max(bloom - vec3(0.76), vec3(0.0));
       col = pCol + bloom * uBloomStrength;
 
-      // Atmospheric cinematic vignette
-      col *= mix(1.0, smoothstep(1.14, 0.38, dist), uVignette);
+      // Gentle cinematic vignette
+      col *= mix(1.0, smoothstep(1.18, 0.4, dist), uVignette);
+    }
+
+    // Subtle localized volumetric light scattering (crepuscular shafts + warm lamp halo)
+    if (uVolIntensity > 0.001 && uVolDensity > 0.001) {
+      vec2 delta = (vUv - uSunScreen) * (uVolDensity * 0.42 / 14.0);
+      vec2 sampleUv = vUv;
+      float illumDecay = 1.0;
+      vec3 shaft = vec3(0.0);
+      for (int i = 0; i < 14; i++) {
+        sampleUv -= delta;
+        vec3 s = texture2D(tDiffuse, clamp(sampleUv, vec2(0.001), vec2(0.999))).rgb;
+        float bright = smoothstep(0.45, 0.98, luma(s));
+        shaft += s * bright * illumDecay;
+        illumDecay *= 0.89;
+      }
+      shaft /= 14.0;
+      // Localize scattering near the incoming light direction (no uniform screen wash)
+      float sunDist = length((vUv - uSunScreen) * vec2(uResolution.x / max(uResolution.y, 1.0), 1.0));
+      float sunFalloff = smoothstep(1.45, 0.05, sunDist);
+      col += shaft * uScatterColor * sunFalloff * uVolIntensity * 0.65;
+
+      // Delicate localized atmospheric halo around the interior floor lamp
+      float lampDist = length((vUv - uLampScreen) * vec2(uResolution.x / max(uResolution.y, 1.0), 1.0));
+      float lampHalo = exp(-lampDist * lampDist * 14.0) * uLampStrength;
+      col += uLampColor * lampHalo * uVolIntensity * uVolDensity * 0.28;
     }
 
     gl_FragColor = vec4(col, src.a);
@@ -332,11 +365,37 @@ export function createStyleController(frame: PlayerFrame) {
       lights.push({
         light: obj,
         color: obj.color.clone(),
+        groundColor:
+          obj instanceof T.HemisphereLight ? obj.groundColor.clone() : undefined,
+        position: obj.position.clone(),
         intensity: obj.intensity,
         visible: obj.visible,
       });
     }
   });
+
+  // Subtle distant starfield visible only at night (does not alter turntable geometry)
+  const starCount = 120;
+  const starPos = new Float32Array(starCount * 3);
+  let seed = 7331;
+  const rand = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  for (let i = 0; i < starCount; i++) {
+    starPos[i * 3] = (rand() - 0.5) * 32;
+    starPos[i * 3 + 1] = 8.5 + rand() * 14;
+    starPos[i * 3 + 2] = -3.65;
+  }
+  const starGeo = new T.BufferGeometry();
+  starGeo.setAttribute("position", new T.BufferAttribute(starPos, 3));
+  const starMat = new T.PointsMaterial({
+    color: 0xdce8ff,
+    size: 0.08,
+    transparent: true,
+    opacity: 0,
+    depthWrite: false,
+  });
+  const stars = new T.Points(starGeo, starMat);
+  stars.visible = false;
+  scene.add(stars);
 
   const origEnvIntensity = scene.environmentIntensity;
   const origToneMapping = renderer.toneMapping;
@@ -364,7 +423,15 @@ export function createStyleController(frame: PlayerFrame) {
       uBloomStrength: { value: 0.38 },
       uTiltShift: { value: 0.38 },
       uPixelScale: { value: 1.0 },
+      uPixelRes: { value: new T.Vector2(480, 270) },
       uDitherStrength: { value: 0.065 },
+      uSunScreen: { value: new T.Vector2(0.15, 0.88) },
+      uLampScreen: { value: new T.Vector2(0.88, 0.65) },
+      uScatterColor: { value: new T.Color(0xfff0d8) },
+      uLampColor: { value: new T.Color(0xffae56) },
+      uLampStrength: { value: 0.5 },
+      uVolDensity: { value: 0.38 },
+      uVolIntensity: { value: 0.32 },
     },
     depthTest: false,
     depthWrite: false,
@@ -373,23 +440,75 @@ export function createStyleController(frame: PlayerFrame) {
   postScene.add(postQuad);
   let rt: T.WebGLRenderTarget | null = null;
 
+  const tmpVec = new T.Vector3();
+  const lampWorldPos = new T.Vector3(8.96, 3.62, -1.03);
+  let volDensity = 0.38;
+  let volIntensity = 0.32;
+
+  function updateVolumetricUniforms(c: T.Camera) {
+    const u = postMat.uniforms;
+    u.uVolDensity.value = volDensity;
+    u.uVolIntensity.value = volIntensity;
+
+    // Project incoming window/sun light direction into screen space
+    const sunLight = lights.find((l) => l.light instanceof T.DirectionalLight)?.light;
+    if (sunLight) {
+      tmpVec.copy(sunLight.position).project(c);
+      u.uSunScreen.value.set(
+        T.MathUtils.clamp(tmpVec.x * 0.5 + 0.5, -0.35, 1.35),
+        T.MathUtils.clamp(tmpVec.y * 0.5 + 0.5, -0.35, 1.35),
+      );
+      u.uScatterColor.value.copy(sunLight.color);
+    }
+
+    // Project interior floor lamp into screen space
+    tmpVec.copy(lampWorldPos).project(c);
+    u.uLampScreen.value.set(tmpVec.x * 0.5 + 0.5, tmpVec.y * 0.5 + 0.5);
+    const lampLight = lights.find((l) => l.light instanceof T.PointLight)?.light;
+    if (lampLight) {
+      u.uLampColor.value.copy(lampLight.color);
+      u.uLampStrength.value = T.MathUtils.clamp(lampLight.intensity / 24, 0, 1.2);
+    }
+  }
+
+  let rtNearest = false;
+
   function renderWithPost(styleIndex: number) {
     postMat.uniforms.uStyle.value = styleIndex;
     frame.setRenderOverride?.((r, s, c) => {
       const size = new T.Vector2();
       r.getDrawingBufferSize(size);
-      const w = Math.max(1, Math.floor(size.x));
-      const h = Math.max(1, Math.floor(size.y));
-      if (!rt || rt.width !== w || rt.height !== h) {
+      const fullW = Math.max(1, Math.floor(size.x));
+      const fullH = Math.max(1, Math.floor(size.y));
+
+      const isPixelArt = styleIndex === 6;
+      let targetW = fullW;
+      let targetH = fullH;
+      if (isPixelArt) {
+        const density = Math.max(0.35, postMat.uniforms.uPixelScale.value);
+        targetH = Math.max(108, Math.min(fullH, Math.round(270 * density)));
+        targetW = Math.max(108, Math.round(targetH * (fullW / fullH)));
+      }
+
+      if (
+        !rt ||
+        rt.width !== targetW ||
+        rt.height !== targetH ||
+        rtNearest !== isPixelArt
+      ) {
         rt?.dispose();
-        rt = new T.WebGLRenderTarget(w, h, {
-          minFilter: T.LinearFilter,
-          magFilter: T.LinearFilter,
+        const filter = isPixelArt ? T.NearestFilter : T.LinearFilter;
+        rt = new T.WebGLRenderTarget(targetW, targetH, {
+          minFilter: filter,
+          magFilter: filter,
           format: T.RGBAFormat,
         });
+        rtNearest = isPixelArt;
       }
+      updateVolumetricUniforms(c);
       postMat.uniforms.tDiffuse.value = rt.texture;
-      postMat.uniforms.uResolution.value.set(w, h);
+      postMat.uniforms.uResolution.value.set(fullW, fullH);
+      postMat.uniforms.uPixelRes.value.set(targetW, targetH);
       r.setRenderTarget(rt);
       r.render(s, c);
       r.setRenderTarget(null);
@@ -397,12 +516,22 @@ export function createStyleController(frame: PlayerFrame) {
     });
   }
 
+  let currentId: StyleId = "studio";
+  let currentOverrides: Partial<StyleParams> | undefined;
+  let currentHour: number | null = null;
+
   function restoreStudio() {
     for (const l of lights) {
       l.light.color.copy(l.color);
+      if (l.light instanceof T.HemisphereLight && l.groundColor) {
+        l.light.groundColor.copy(l.groundColor);
+      }
+      l.light.position.copy(l.position);
       l.light.intensity = l.intensity;
       l.light.visible = l.visible;
     }
+    stars.visible = false;
+    starMat.opacity = 0;
     scene.environmentIntensity = origEnvIntensity;
     renderer.toneMapping = origToneMapping;
     renderer.toneMappingExposure = origExposure;
@@ -410,9 +539,51 @@ export function createStyleController(frame: PlayerFrame) {
     frame.setRenderOverride?.(null);
   }
 
+  function applyLightingForTime(
+    keyMult: number,
+    ambMult: number,
+    baseEnv: number,
+  ) {
+    if (currentHour === null) return false;
+    const tod = sampleTimeLighting(currentHour);
+    scene.environmentIntensity = baseEnv * tod.envMultiplier;
+    for (const l of lights) {
+      if (l.light instanceof T.DirectionalLight) {
+        l.light.position.set(...tod.sunPos);
+        l.light.color.copy(tod.sunColor);
+        l.light.intensity = tod.sunIntensity * keyMult;
+      } else if (l.light instanceof T.HemisphereLight) {
+        l.light.color.copy(tod.hemiSky);
+        l.light.groundColor.copy(tod.hemiGround);
+        l.light.intensity = tod.hemiIntensity * ambMult;
+      } else if (l.light instanceof T.PointLight) {
+        l.light.color.copy(tod.lampColor);
+        l.light.intensity = tod.lampIntensity;
+      } else if (l.light instanceof T.SpotLight) {
+        l.light.color.copy(tod.sunColor);
+        l.light.intensity = tod.daylightIntensity;
+      } else if (l.light instanceof T.RectAreaLight) {
+        l.light.color.copy(tod.sunColor);
+        l.light.intensity = tod.softboxIntensity;
+      }
+    }
+    const showStars = tod.nightFactor > 0.25;
+    stars.visible = showStars;
+    starMat.opacity = showStars ? (tod.nightFactor - 0.25) * 0.55 : 0;
+    return true;
+  }
+
   function apply(id: StyleId, overrides?: Partial<StyleParams>) {
+    currentId = id;
+    currentOverrides = overrides;
     restoreStudio();
-    if (id === "studio") return;
+    if (id === "studio") {
+      applyLightingForTime(1.0, 1.0, origEnvIntensity);
+      renderer.shadowMap.needsUpdate = true;
+      if (volIntensity > 0.001 && volDensity > 0.001) renderWithPost(0);
+      else frame.redraw?.();
+      return;
+    }
 
     const p: Partial<StyleParams> = {
       ...DEFAULT_STYLE_PARAMS[id],
@@ -439,74 +610,89 @@ export function createStyleController(frame: PlayerFrame) {
 
     const keyMult = p.keyLight ?? 1.0;
     const ambMult = p.ambientLight ?? 1.0;
+    const baseEnv = p.envIntensity ?? origEnvIntensity;
+
+    const hasTod = applyLightingForTime(keyMult, ambMult, baseEnv);
 
     if (id === "alien") {
-      for (const l of lights) {
-        if (l.light instanceof T.DirectionalLight) {
-          l.light.color.setHex(0xf2f7f3);
-          l.light.intensity = l.intensity * keyMult;
-        } else if (l.light instanceof T.HemisphereLight) {
-          l.light.color.setHex(0xe2ebe8);
-          l.light.intensity = l.intensity * ambMult;
+      if (!hasTod) {
+        for (const l of lights) {
+          if (l.light instanceof T.DirectionalLight) {
+            l.light.color.setHex(0xf2f7f3);
+            l.light.intensity = l.intensity * keyMult;
+          } else if (l.light instanceof T.HemisphereLight) {
+            l.light.color.setHex(0xe2ebe8);
+            l.light.intensity = l.intensity * ambMult;
+          }
         }
       }
       renderer.shadowMap.needsUpdate = true;
       renderWithPost(1);
     } else if (id === "manifold") {
-      for (const l of lights) {
-        if (l.light instanceof T.HemisphereLight) {
-          l.light.color.setHex(0xffffff);
-          l.light.intensity = l.intensity * ambMult;
-        } else if (l.light instanceof T.DirectionalLight) {
-          l.light.color.setHex(0xffffff);
-          l.light.intensity = l.intensity * keyMult;
+      if (!hasTod) {
+        for (const l of lights) {
+          if (l.light instanceof T.HemisphereLight) {
+            l.light.color.setHex(0xffffff);
+            l.light.intensity = l.intensity * ambMult;
+          } else if (l.light instanceof T.DirectionalLight) {
+            l.light.color.setHex(0xffffff);
+            l.light.intensity = l.intensity * keyMult;
+          }
         }
       }
       renderer.shadowMap.needsUpdate = true;
       renderWithPost(2);
     } else if (id === "sable") {
-      for (const l of lights) {
-        if (l.light instanceof T.DirectionalLight) {
-          l.light.color.setHex(0xfff6e5);
-          l.light.intensity = l.intensity * keyMult;
-        } else if (l.light instanceof T.HemisphereLight) {
-          l.light.intensity = l.intensity * ambMult;
+      if (!hasTod) {
+        for (const l of lights) {
+          if (l.light instanceof T.DirectionalLight) {
+            l.light.color.setHex(0xfff6e5);
+            l.light.intensity = l.intensity * keyMult;
+          } else if (l.light instanceof T.HemisphereLight) {
+            l.light.intensity = l.intensity * ambMult;
+          }
         }
       }
       renderer.shadowMap.needsUpdate = true;
       renderWithPost(3);
     } else if (id === "control") {
-      for (const l of lights) {
-        if (l.light instanceof T.DirectionalLight) {
-          l.light.color.setHex(0xf2f4f8);
-          l.light.intensity = l.intensity * keyMult;
-        } else if (l.light instanceof T.HemisphereLight) {
-          l.light.intensity = l.intensity * ambMult;
-        } else if (l.light instanceof T.PointLight) {
-          l.light.intensity = l.intensity * 0.85;
+      if (!hasTod) {
+        for (const l of lights) {
+          if (l.light instanceof T.DirectionalLight) {
+            l.light.color.setHex(0xf2f4f8);
+            l.light.intensity = l.intensity * keyMult;
+          } else if (l.light instanceof T.HemisphereLight) {
+            l.light.intensity = l.intensity * ambMult;
+          } else if (l.light instanceof T.PointLight) {
+            l.light.intensity = l.intensity * 0.85;
+          }
         }
       }
       renderer.shadowMap.needsUpdate = true;
       renderWithPost(4);
     } else if (id === "viewfinder") {
-      for (const l of lights) {
-        if (l.light instanceof T.HemisphereLight) {
-          l.light.intensity = l.intensity * ambMult;
-        } else if (l.light instanceof T.DirectionalLight) {
-          l.light.color.setHex(0xfff0dc);
-          l.light.intensity = l.intensity * keyMult;
+      if (!hasTod) {
+        for (const l of lights) {
+          if (l.light instanceof T.HemisphereLight) {
+            l.light.intensity = l.intensity * ambMult;
+          } else if (l.light instanceof T.DirectionalLight) {
+            l.light.color.setHex(0xfff0dc);
+            l.light.intensity = l.intensity * keyMult;
+          }
         }
       }
       renderer.shadowMap.needsUpdate = true;
       renderWithPost(5);
     } else if (id === "lastnight") {
-      for (const l of lights) {
-        if (l.light instanceof T.DirectionalLight) {
-          l.light.intensity = l.intensity * keyMult;
-        } else if (l.light instanceof T.HemisphereLight) {
-          l.light.intensity = l.intensity * ambMult;
-        } else if (l.light instanceof T.PointLight) {
-          l.light.intensity = l.intensity * 1.25;
+      if (!hasTod) {
+        for (const l of lights) {
+          if (l.light instanceof T.DirectionalLight) {
+            l.light.intensity = l.intensity * keyMult;
+          } else if (l.light instanceof T.HemisphereLight) {
+            l.light.intensity = l.intensity * ambMult;
+          } else if (l.light instanceof T.PointLight) {
+            l.light.intensity = l.intensity * 1.25;
+          }
         }
       }
       renderer.shadowMap.needsUpdate = true;
@@ -516,8 +702,20 @@ export function createStyleController(frame: PlayerFrame) {
 
   return {
     apply,
+    setTimeOfDay(hour: number | null) {
+      currentHour = hour;
+      apply(currentId, currentOverrides);
+    },
+    setVolumetric(density: number, intensity: number) {
+      volDensity = density;
+      volIntensity = intensity;
+      apply(currentId, currentOverrides);
+    },
     dispose() {
       restoreStudio();
+      scene.remove(stars);
+      starGeo.dispose();
+      starMat.dispose();
       rt?.dispose();
       postMat.dispose();
       postQuad.geometry.dispose();

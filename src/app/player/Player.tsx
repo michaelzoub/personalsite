@@ -2,6 +2,7 @@
 import { useEffect, useRef } from "react";
 import { createPlayer } from "./scene";
 import { createStyleController } from "../player-lab/styles";
+import { getLocalHour } from "./timeOfDay";
 import styles from "./player.module.css";
 
 export default function Player({ covers }: { covers: string[] }) {
@@ -17,10 +18,15 @@ export default function Player({ covers }: { covers: string[] }) {
         if (!styleCtrl) {
           styleCtrl = createStyleController(frame);
           styleCtrl.apply("alien");
+          styleCtrl.setTimeOfDay(getLocalHour());
         }
       },
     );
+    const timer = setInterval(() => {
+      styleCtrl?.setTimeOfDay(getLocalHour());
+    }, 60_000);
     return () => {
+      clearInterval(timer);
       styleCtrl?.dispose();
       disposePlayer();
     };
