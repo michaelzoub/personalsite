@@ -74,6 +74,7 @@ export type FirstPersonRig = {
   /** Read current player stance root position & yaw. */
   getStance: (outPos: T.Vector3) => number;
   /** Fade the holographic rig smoothly (0 hides prepass & hologram cleanly during exterior camera spins). */
+  setFirstPerson: (enabled: boolean) => void;
   setOpacity: (alpha: number) => void;
   dispose: () => void;
 };
@@ -213,10 +214,10 @@ function createDepthPrepassMaterial(): T.MeshBasicMaterial {
 }
 
 /**
- * Strips triangles whose vertices are predominantly weighted to excluded bones (e.g. Head/Neck)
+ * Groups triangles whose vertices are predominantly weighted to excluded bones (e.g. Head/Neck)
  * so first-person cameras never clip the head and never see pinched degenerate bone spikes.
  */
-function stripExcludedBoneTriangles(
+function groupHeadTriangles(
   skinnedMesh: T.SkinnedMesh,
   excludedShortNames: Set<string>,
 ) {
@@ -248,15 +249,19 @@ function stripExcludedBoneTriangles(
 
   const oldArr = index.array;
   const kept: number[] = [];
+  const head: number[] = [];
   for (let i = 0; i < oldArr.length; i += 3) {
     const a = oldArr[i];
     const b = oldArr[i + 1];
     const c = oldArr[i + 2];
     if (!isExcludedVert(a) && !isExcludedVert(b) && !isExcludedVert(c)) {
       kept.push(a, b, c);
+    } else {
+      head.push(a, b, c);
     }
   }
-  geo.setIndex(kept);
+  geo.setIndex(kept.concat(head));
+  return (hidden: boolean) => geo.setDrawRange(0, hidden ? kept.length : oldArr.length);
 }
 
 /**
@@ -447,7 +452,14 @@ export function buildFirstPersonRig(
   onReady?: () => void,
   options?: FirstPersonRigOptions,
 ): FirstPersonRig {
-  const hideHead = options?.hideHead ?? true;
+  let hideHead = options?.hideHead ?? true;
+  let thirdPerson = false;
+  const headRanges: Array<(hidden: boolean) => void> = [];
+  function setFirstPerson(enabled: boolean) {
+    thirdPerson = !enabled;
+    hideHead = enabled;
+    for (const setRange of headRanges) setRange(enabled);
+  }
   const WORLD_SCALE = options?.scale ?? 7.4;
 
   const group = new T.Group();
@@ -530,7 +542,7 @@ export function buildFirstPersonRig(
     bones = collected;
     hipsRestPos.copy(bones.hips.position);
 
-    // Strip Head / Neck triangles from skinned meshes so there is never head clipping or spikes
+    // Share one draw range between the surface and depth pass when switching cameras.
     const excluded = new Set(["Head", "HeadTop_End", "LeftEye", "RightEye", "Neck"]);
     const skinnedMeshes: T.SkinnedMesh[] = [];
     gltf.scene.traverse((obj) => {
@@ -540,8 +552,10 @@ export function buildFirstPersonRig(
     });
 
     for (const sm of skinnedMeshes) {
-      if (hideHead) {
-        stripExcludedBoneTriangles(sm, excluded);
+      const setRange = groupHeadTriangles(sm, excluded);
+      if (setRange) {
+        headRanges.push(setRange);
+        setRange(hideHead);
       }
       const isJoints = sm.name.toLowerCase().includes("joint");
       sm.material = isJoints ? jointHolo.mat : surfaceHolo.mat;
@@ -928,7 +942,8 @@ export function buildFirstPersonRig(
       b.hips.position.x = hipsRestPos.x + Math.sin(timeSec * 0.72) * 0.45 * swayMult;
     }
 
-    const baseLean = 0.16 + smoothLeanExtra * 0.28;
+    // Sit more upright in third person so the head clears the deck controls.
+    const baseLean = (thirdPerson ? 0.04 : 0.16) + smoothLeanExtra * 0.28;
     b.spine.rotation.set(baseLean, smoothTorsoTwist * 0.30, 0, "YXZ");
     b.spine1.rotation.set(baseLean + breath, smoothTorsoTwist * 0.35, 0, "YXZ");
     b.spine2.rotation.set(baseLean + breath * 0.8, smoothTorsoTwist * 0.35, 0, "YXZ");
@@ -1099,6 +1114,7 @@ export function buildFirstPersonRig(
       outPos.copy(currentStancePos);
       return currentStanceYaw;
     },
+    setFirstPerson,
     setOpacity,
     dispose,
   };

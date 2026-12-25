@@ -1547,6 +1547,7 @@ export function createPlayer(
     draw();
   });
   scene.add(playerRig.group);
+  let thirdPerson = false;
   let currentCamPitch = 0.79;
   let currentSleeveZoom = 0;
 
@@ -2228,12 +2229,12 @@ export function createPlayer(
     const heroDistance =
       heroHeight / (2 * Math.tan(T.MathUtils.degToRad(20 / 2)));
     const distance = T.MathUtils.lerp(heroDistance * 0.78, heroDistance, e);
-    const pitch = T.MathUtils.lerp(0.43, 0.79, e);
+    const pitch = T.MathUtils.lerp(0.43, thirdPerson ? 1.22 : 0.79, e);
     // Sweep ~93deg smoothly from far left-front (-71deg) across the spinning record to hero right-front (+22.3deg)
-    const yaw = T.MathUtils.lerp(-1.24, 0.39, e);
+    const yaw = T.MathUtils.lerp(-1.24, thirdPerson ? 0.12 : 0.39, e);
     const tx = T.MathUtils.lerp(1.28, center, e);
     const ty = T.MathUtils.lerp(4.60, 4.46, e);
-    const tz = T.MathUtils.lerp(0.06, 0.0, e);
+    const tz = T.MathUtils.lerp(0.06, thirdPerson ? 1.35 : 0, e);
 
     currentCamPitch = pitch;
     currentSleeveZoom = 0;
@@ -2311,8 +2312,8 @@ export function createPlayer(
     );
     const distance =
       height / (2 * Math.tan(T.MathUtils.degToRad(camera.fov / 2)));
-    const pitch = T.MathUtils.lerp(0.79, Math.PI / 2, t);
-    const yaw = 0.39 * (1 - t);
+    const pitch = T.MathUtils.lerp(thirdPerson ? 1.22 : 0.79, Math.PI / 2, t);
+    const yaw = (thirdPerson ? 0.12 : 0.39) * (1 - t);
     currentCamPitch = pitch;
     currentSleeveZoom = zoom;
     camera.position.set(
@@ -2321,7 +2322,7 @@ export function createPlayer(
         2.39 * zoom +
         Math.sin(yaw) * Math.cos(pitch) * distance,
       4.46 + 0.912 * zoom + Math.sin(pitch) * distance,
-      0.22 * t * (1 - zoom) + 0.035 * zoom + Math.cos(yaw) * Math.cos(pitch) * distance,
+      (thirdPerson ? 1.35 * (1 - t) : 0) + 0.22 * t * (1 - zoom) + 0.035 * zoom + Math.cos(yaw) * Math.cos(pitch) * distance,
     );
     camera.rotation.set(-pitch, yaw, -0.047 * zoom, "YXZ");
     if (progress === 2 && lastPointer) {
@@ -2703,6 +2704,8 @@ export function createPlayer(
     } else {
       camera.clearViewOffset();
     }
+    thirdPerson = w < h || (h <= 540 && window.matchMedia("(pointer: coarse)").matches);
+    playerRig.setFirstPerson(!thirdPerson);
     camera.aspect = w / h;
     camera.updateProjectionMatrix();
     const ratio = lab
@@ -2746,6 +2749,7 @@ export function createPlayer(
       }),
       setIntroProgress: (u: number) => {
         customCam = false;
+        playerRig.setFirstPerson(!thirdPerson);
         cancelAnimationFrame(introFrame);
         introFrame = 0;
         introActive = u < 1;
@@ -2755,6 +2759,7 @@ export function createPlayer(
       },
       setProgress: (p: number) => {
         customCam = false;
+        playerRig.setFirstPerson(!thirdPerson);
         if (introActive) finishIntro();
         progress = T.MathUtils.clamp(p, 0, 2);
         focused = p >= 1.5 ? 2 : p >= 0.5 ? 1 : 0;
@@ -2768,6 +2773,7 @@ export function createPlayer(
         fov = 28,
       ) => {
         customCam = true;
+        playerRig.setFirstPerson(false);
         camera.fov = fov;
         camera.position.set(...pos);
         camera.lookAt(...lookAt);
@@ -2777,6 +2783,7 @@ export function createPlayer(
       },
       resetCamera: () => {
         customCam = false;
+        playerRig.setFirstPerson(!thirdPerson);
         camera.fov = 20;
         camera.updateProjectionMatrix();
         pose();
