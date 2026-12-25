@@ -1,6 +1,6 @@
 // node scripts/prepare-record.mjs "/path/to/album" resort
 import { execFileSync } from "node:child_process";
-import { mkdirSync, readdirSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import sharp from "sharp";
 
@@ -9,9 +9,9 @@ if (!folder || !id || !/^[a-z0-9-]+$/.test(id))
   throw Error("Expected album directory and lowercase slug");
 const output = join("public/player-audio", id);
 const files = readdirSync(folder)
-  .filter((name) => /\.flac$/i.test(name))
+  .filter((name) => /\.(flac|mp3)$/i.test(name))
   .sort();
-if (!files.length) throw Error("No FLACs found");
+if (!files.length) throw Error("No FLAC or MP3 files found");
 mkdirSync(output, { recursive: true });
 await sharp(join(folder, "cover.jpg"))
   .resize(768, 768)
@@ -28,7 +28,8 @@ const tracks = files.map((file, i) => {
   );
   const title = format.tags?.TITLE ?? format.tags?.title ?? file.slice(0, -5);
   const name = String(i + 1).padStart(2, "0") + ".mp3";
-  execFileSync("ffmpeg", [
+  if (/\.mp3$/i.test(file)) copyFileSync(input, join(output, name));
+  else execFileSync("ffmpeg", [
     "-v",
     "error",
     "-nostdin",
@@ -48,7 +49,7 @@ const tracks = files.map((file, i) => {
   return {
     title: title.normalize(),
     file: id + "/" + name,
-    duration: Math.round(Number(format.duration)),
+    duration: Number(format.duration),
   };
 });
 writeFileSync(

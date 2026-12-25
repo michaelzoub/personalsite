@@ -73,6 +73,8 @@ export type FirstPersonRig = {
   getPinchCenterWorld: (out: T.Vector3) => T.Vector3;
   /** Read current player stance root position & yaw. */
   getStance: (outPos: T.Vector3) => number;
+  /** Fade the holographic rig smoothly (0 hides prepass & hologram cleanly during exterior camera spins). */
+  setOpacity: (alpha: number) => void;
   dispose: () => void;
 };
 
@@ -1078,6 +1080,13 @@ export function buildFirstPersonRig(
     depthPrepassMat.dispose();
   }
 
+  function setOpacity(alpha: number) {
+    const a = T.MathUtils.clamp(alpha, 0, 1);
+    group.visible = a > 0.01;
+    surfaceHolo.uniforms.uOpacity.value = 0.92 * a;
+    jointHolo.uniforms.uOpacity.value = 0.65 * a;
+  }
+
   return {
     group,
     isReady: () => ready,
@@ -1090,6 +1099,7 @@ export function buildFirstPersonRig(
       outPos.copy(currentStancePos);
       return currentStanceYaw;
     },
+    setOpacity,
     dispose,
   };
 }

@@ -1,3 +1,4 @@
+import { attachMeters } from "./meters";
 import { vinylMaterial, vinylRadius } from "./vinyl";
 import { createMicroSurfaces, createProceduralWoodTexture } from "./materials";
 import {
@@ -5,9 +6,10 @@ import {
   keyPrint,
   screenPrint,
   portLabelPrint,
+  knobScalePrint,
 } from "./printing";
 import { RectAreaLightUniformsLib } from "three/examples/jsm/lights/RectAreaLightUniformsLib.js";
-import { createAlbum, radiusAt, timeAt } from "./album";
+import { createAlbum, radiusAt, records } from "./album";
 import {
   buildFirstPersonRig,
   type HandPoseId,
@@ -53,11 +55,23 @@ export type PlayerFrame = {
   setViewmodelFov?: (fov: number) => void;
 };
 
+export type PlayerOptions = {
+  /** Initial album playback position in seconds (e.g. 1185 = 19:45, Waldmeister). */
+  initialTime?: number;
+  /** Start immediately in playing state with tonearm on groove & vinyl spinning. */
+  autoplay?: boolean;
+  /** Run the MineReconstruct-inspired cinematic orbit spin on initial reveal. */
+  introSpin?: boolean;
+  /** Invoke lab/style hook and start intro immediately on first frame without waiting for all 20 cover textures. */
+  immediateReveal?: boolean;
+};
+
 export function createPlayer(
   canvas: HTMLCanvasElement,
   covers: string[],
   audio: HTMLAudioElement,
   lab?: (frame: PlayerFrame) => void,
+  options?: PlayerOptions,
 ) {
   const renderer = new T.WebGLRenderer({
     canvas,
@@ -686,7 +700,7 @@ export function createPlayer(
     if (disposed || pendingDraw) return;
     pendingDraw = requestAnimationFrame(() => {
       pendingDraw = 0;
-      if (lab && loaded)
+      if (lab && (loaded || options?.immediateReveal))
         lab({
           scene,
           camera,
@@ -714,8 +728,12 @@ export function createPlayer(
     });
   }
   let loaded = false;
+  manager.onProgress = () => {
+    if (options?.immediateReveal) draw();
+  };
   manager.onLoad = () => {
     loaded = true;
+    startIntroIfNeeded();
     draw();
   };
   const jackets = covers.map((url, i) => {
@@ -740,28 +758,67 @@ export function createPlayer(
     return map;
   });
 
-  // Back sleeve laid flat on the right speaker cabinet.
-  const artwork = surface(2048, 2048, sleevePrint);
-  const sleeve = box(
-    material(0x90451e),
-    5.85,
-    5.343,
-    0.035,
-    2.9,
-    0.055,
-    2.9,
-    0.008,
+  const comproCover = loader.load("/compro.webp");
+  comproCover.colorSpace = T.SRGBColorSpace;
+  comproCover.anisotropy = 8;
+  const front = new T.Vector3(5.57, 5.47, 0.14);
+  const rear = new T.Vector3(6.23, 5.38, -0.23);
+
+  function jacket(map: T.Texture, edge: number, position: T.Vector3, yaw: number) {
+    const group = new T.Group();
+    // Separate cardboard layers leave room for the record between them.
+    const bottom = box(material(edge), 0, -0.05, 0, 3.18, 0.018, 3.18, 0.004);
+    const face = mesh(new T.PlaneGeometry(3.18, 3.18), material(0xffffff, 0, 0.84, map), 0, 0, 0);
+    face.rotation.x = -Math.PI / 2;
+    group.add(bottom, face);
+    group.position.copy(position);
+    group.rotation.y = yaw;
+    scene.add(group);
+    return group;
+  }
+  const sleeves = {
+    resort: jacket(surface(2048, 2048, sleevePrint), 0x90451e, front, -0.047),
+    compro: jacket(comproCover, 0x43494b, rear, 0.068),
+  };
+  let current: keyof typeof records = "resort";
+  const alternate = () => current === "resort" ? "compro" : "resort";
+
+  // A single depth-tested overlay keeps the rear highlight behind the front sleeve.
+  const highlightMap = surface(512, 512, (c) => {
+    c.fillStyle = "rgba(107, 228, 255, 0.15)";
+    c.fillRect(0, 0, 512, 512);
+    c.shadowColor = "#6be4ff";
+    c.shadowBlur = 14;
+    c.strokeStyle = "#9ef0ff";
+    c.lineWidth = 3;
+    c.strokeRect(1.5, 1.5, 509, 509);
+  });
+  const highlight = mesh(
+    new T.PlaneGeometry(3.18, 3.18),
+    new T.MeshBasicMaterial({
+      map: highlightMap, transparent: true, depthWrite: false, toneMapped: false,
+    }),
+    0, 0, 0,
   );
-  sleeve.rotation.y = -0.047;
-  const back = mesh(
-    new T.PlaneGeometry(2.895, 2.895),
-    material(0xffffff, 0, 0.84, artwork),
-    5.85,
-    5.372,
-    0.035,
-  );
-  back.rotation.set(-Math.PI / 2, sleeve.rotation.y, 0, "YXZ");
-  back.castShadow = false;
+  highlight.visible = false;
+  let lastPointer: PointerEvent | null = null;
+  let highlighted: T.Group | null = null;
+  function highlightSleeve(group: T.Group | null) {
+    if (group === highlighted) return;
+    highlighted = group;
+    highlight.visible = !!group;
+    if (group) {
+      highlight.position.copy(group.position);
+      highlight.position.y += 0.002;
+      highlight.rotation.set(-Math.PI / 2, group.rotation.y, 0, "YXZ");
+    }
+    draw();
+  }
+  function leaveSleeves() {
+    lastPointer = null;
+    highlightSleeve(null);
+    canvas.style.cursor = "";
+  }
 
   const paperShade = surface(512, 512, (c) => {
     c.filter = "blur(6px)";
@@ -780,7 +837,7 @@ export function createPlayer(
     5.318,
     0.06,
   );
-  shadowUnderSleeve.rotation.copy(back.rotation);
+  shadowUnderSleeve.rotation.x = -Math.PI / 2;
   shadowUnderSleeve.castShadow = false;
   const deckStart = scene.children.length;
   // Low-profile damped hi-fi isolation feet with machined collars.
@@ -832,38 +889,88 @@ export function createPlayer(
     envMapIntensity: 1.08,
   });
   mesh(chassis, chassisMat, 1.64, 1.905, 0.14);
-  // Bottom-left Teenage Engineering-style POWER & OUTPUT front-edge jacks (both facing forward) + compact black labels.
+  // Bottom-left Teenage Engineering-style POWER & OUTPUT front-edge jacks (both facing forward)
+  // with flush-to-edge physically embossed wrap-around label blocks and orange jack collars.
   const portHoleMat = physical({ color: 0x050507, roughness: 0.9, metalness: 0 });
   const frontPorts: { x: number; label: string; bg: string; fg: string; powerPin?: boolean }[] = [
     { x: -0.18, label: "POWER", bg: "#16171a", fg: "#f4f3ee", powerPin: true },
     { x: 0.16, label: "OUTPUT", bg: "#16171a", fg: "#ff4f00" },
   ];
+  const tabW = 0.25;
+  const tabD = 0.114;
+  const tabRaise = 0.015;
+  const tabFrontZ = 2.104; // flush over chassis front edge (z = 2.100), slightly proud to wrap cleanly down the side
+  const tabBottomY = 1.812; // wraps all the way down the front vertical side of the chassis (1.810..2.000)
+  const tabTopY = 2.0 + tabRaise;
+  const tabTopH = tabTopY - 1.983;
+  const tabTopCenterY = (tabTopY + 1.983) / 2;
+  const tabZ = tabFrontZ - tabD / 2;
+  const tabSideD = 0.022;
+  const tabSideH = tabTopY - tabBottomY;
+  const tabSideY = (tabTopY + tabBottomY) / 2;
+  const tabSideZ = tabFrontZ - tabSideD / 2;
+  const tabAoMap = surface(128, 128, (c) => {
+    c.filter = "blur(9px)";
+    c.fillStyle = "#0a0a0c";
+    c.fillRect(14, 14, 100, 100);
+  });
   for (const p of frontPorts) {
-    // Machined collar & recessed dark jack bore on the front face (z = 2.10).
-    const collar = disc(chrome, p.x, 1.905, 2.101, 0.048, 0.016, 0.002);
+    // Orange round jack collar & recessed dark jack bore on the front face of the wrap-around tab.
+    const collar = disc(orange, p.x, 1.905, tabFrontZ + 0.004, 0.054, 0.018, 0.003);
     collar.rotation.x = Math.PI / 2;
-    const bore = disc(portHoleMat, p.x, 1.905, 2.107, 0.03, 0.012, 0.001);
+    const bore = disc(portHoleMat, p.x, 1.905, tabFrontZ + 0.011, 0.032, 0.012, 0.001);
     bore.rotation.x = Math.PI / 2;
     if (p.powerPin) {
-      const pin = disc(chrome, p.x, 1.905, 2.106, 0.01, 0.014, 0.001);
+      const pin = disc(chrome, p.x, 1.905, tabFrontZ + 0.01, 0.01, 0.014, 0.001);
       pin.rotation.x = Math.PI / 2;
     }
-    const tabTex = surface(512, 180, portLabelPrint(p.label, p.bg, p.fg));
-    const tab = mesh(
-      new T.PlaneGeometry(0.25, 0.095),
+    // Subtle grounded contact-shadow rim around the embossed block on the flat deck.
+    const tabShadow = mesh(
+      new T.PlaneGeometry(tabW + 0.034, tabD - 0.008),
+      new T.MeshBasicMaterial({
+        map: tabAoMap,
+        transparent: true,
+        opacity: 0.34,
+        depthWrite: false,
+      }),
+      p.x,
+      2.0006,
+      tabZ - 0.016,
+    );
+    tabShadow.rotation.x = -Math.PI / 2;
+    tabShadow.castShadow = false;
+    // Physically embossed molded tab flush with the front edge and wrapping down the front side.
+    const tabMat = physical({
+      color: p.bg,
+      metalness: 0.04,
+      roughness: 0.44,
+      ior: 1.5,
+      normalMap: micro.polymerNormal,
+      normalScale: new T.Vector2(0.025, 0.025),
+      roughnessMap: micro.polymerRough,
+      clearcoat: 0.06,
+      clearcoatRoughness: 0.34,
+    });
+    box(tabMat, p.x, tabTopCenterY, tabZ, tabW, tabTopH, tabD, 0.004);
+    box(tabMat, p.x, tabSideY, tabSideZ, tabW, tabSideH, tabSideD, 0.004);
+    const tabTex = surface(512, 214, portLabelPrint(p.label, null, p.fg));
+    const tabPrint = mesh(
+      new T.PlaneGeometry(tabW - 0.008, tabD - 0.008),
       new T.MeshStandardMaterial({
         map: tabTex,
-        roughness: 0.45,
-        metalness: 0.05,
+        transparent: true,
+        depthWrite: false,
+        roughness: 0.42,
+        metalness: 0.04,
         polygonOffset: true,
         polygonOffsetFactor: -1,
       }),
       p.x,
-      2.002,
-      2.005,
+      tabTopY + 0.0004,
+      tabZ,
     );
-    tab.rotation.x = -Math.PI / 2;
-    tab.castShadow = false;
+    tabPrint.rotation.x = -Math.PI / 2;
+    tabPrint.castShadow = false;
   }
   // Matte black plugs & curving cables seated in both POWER and OUTPUT jacks.
   const plugMat = physical({
@@ -877,9 +984,9 @@ export function createPlayer(
     [-0.18, -0.18],
     [0.16, 0.14],
   ]) {
-    const plugBody = disc(plugMat, px, 1.905, 2.18, 0.042, 0.15, 0.004);
+    const plugBody = disc(plugMat, px, 1.905, 2.186, 0.04, 0.15, 0.004);
     plugBody.rotation.x = Math.PI / 2;
-    const plugBoot = disc(plugMat, px, 1.905, 2.28, 0.028, 0.068, 0.003);
+    const plugBoot = disc(plugMat, px, 1.905, 2.286, 0.028, 0.068, 0.003);
     plugBoot.rotation.x = Math.PI / 2;
     const cord = new T.CatmullRomCurve3([
       new T.Vector3(px, 1.905, 2.305),
@@ -924,6 +1031,7 @@ export function createPlayer(
     [0, 0.179],
   ]);
   disc(ink, 1.22, 2.2, 0, 1.532, 0.044, 0.006);
+  const recordStart = scene.children.length;
   // 180g vinyl outer smoothly-rounded rim beneath the grooved top surface.
   turned(
     physical({
@@ -948,13 +1056,14 @@ export function createPlayer(
       [1.522, 0.2241],
     ],
   );
-  mesh(
+  const grooves = mesh(
     new T.CircleGeometry(vinylRadius - 0.004, 512),
     vinylMaterial(),
     1.22,
     2.2242,
     0,
-  ).rotation.x = -Math.PI / 2;
+  );
+  grooves.rotation.x = -Math.PI / 2;
   const label = mesh(
     new T.CircleGeometry(0.49, 256),
     jackets.length
@@ -972,6 +1081,9 @@ export function createPlayer(
     0,
   );
   label.rotation.x = -Math.PI / 2;
+  const recordParts = scene.children.slice(recordStart);
+  const surfaces = { resort: grooves.material, compro: vinylMaterial(records.compro) };
+  const labelMaterial = label.material as T.MeshPhysicalMaterial;
   turned(chrome, 1.22, 0, [
     [0.034, 0.226],
     [0.034, 0.308],
@@ -1157,13 +1269,13 @@ export function createPlayer(
   }
   scene.add(pivot);
 
-  // Printed glyphs sit directly on the circular dark button caps.
-  const buttonZ = 1.76;
+  // Printed glyphs sit directly on the low-profile machined button caps.
+  const buttonZ = 1.775;
   function glyph(symbol: string, x: number) {
     const map = surface(1024, 1024, keyPrint(symbol));
     map.anisotropy = 16;
     const mark = mesh(
-      new T.PlaneGeometry(0.15, 0.15),
+      new T.PlaneGeometry(0.114, 0.114),
       new T.MeshStandardMaterial({
         map,
         transparent: true,
@@ -1174,7 +1286,7 @@ export function createPlayer(
         polygonOffsetFactor: -1,
       }),
       x,
-      2.035,
+      2.0285,
       buttonZ,
     );
     mark.rotation.x = -Math.PI / 2;
@@ -1227,120 +1339,124 @@ export function createPlayer(
   contact(1.22, 0.025, 3.62, 0.72);
   contact(3.28, -1.06, 0.84, 0.48);
   contact(restX, restZ, 0.36, 0.62);
-  const buttons = [2.98, 3.24, 3.5];
+  // --- UNIFIED RIGHT-HAND ELECTRONIC CONTROL MODULE ---
+  // Deliberately engineered front-right control bay, mechanically & visually separated
+  // from the rear/mid-right tonearm assembly (z <= 1.05) and platter bezel (x <= 2.18).
+  // Houses: [ Left: Horizontal OLED display + 3 aligned low-profile transport buttons ] | [ Right: Machined rotary level encoder ]
+  const bayInset = 0.17;
+  const bayWidth = 1.24;
+  const bayDepth = 0.55;
+  const bayCenterX = 3.835 - bayInset - bayWidth / 2;
+  const bayCenterZ = 2.1 - bayInset - bayDepth / 2;
+  const displayCenterX = bayCenterX - 0.215;
+  const displayZ = 1.545;
+  const buttons = [displayCenterX - 0.24, displayCenterX, displayCenterX + 0.24];
+  const knobX = bayCenterX + 0.395;
+  const knobZ = 1.630;
+
   const charcoal = physical({
-    color: 0x202124,
-    metalness: 0.14,
-    roughness: 0.48,
+    color: 0x1e1f22,
+    metalness: 0.18,
+    roughness: 0.44,
     ior: 1.5,
     normalMap: micro.beadNormal,
-    normalScale: new T.Vector2(0.025, 0.025),
+    normalScale: new T.Vector2(0.022, 0.022),
     roughnessMap: micro.beadRough,
-    clearcoat: 0.06,
-    clearcoatRoughness: 0.36,
+    clearcoat: 0.08,
+    clearcoatRoughness: 0.34,
   });
-  const teOrange = physical({
-    color: 0xe85d22,
-    metalness: 0.0,
-    roughness: 0.38,
-    ior: 1.5,
-    normalMap: micro.polymerNormal,
-    normalScale: new T.Vector2(0.02, 0.02),
-    roughnessMap: micro.polymerRough,
-    clearcoat: 0.1,
+  const controlDeckMat = physical({
+    color: 0xcecfd3,
+    metalness: 0.40,
+    roughness: 0.40,
+    normalMap: micro.beadNormal,
+    normalScale: new T.Vector2(0.032, 0.032),
+    roughnessMap: micro.beadRough,
+    clearcoat: 0.10,
     clearcoatRoughness: 0.28,
+    envMapIntensity: 1.12,
   });
   const socket = physical({
     color: 0x0a090b,
-    metalness: 0.15,
-    roughness: 0.6,
+    metalness: 0.16,
+    roughness: 0.56,
   });
-  const buttonCaps: T.Mesh[] = [];
-  buttons.forEach((x) => {
-    contact(x - 0.005, buttonZ + 0.02, 0.29, 0.38);
-    // Circular recessed bezel + dark anodized button disc.
-    disc(socket, x, 2.004, buttonZ, 0.116, 0.012, 0.002);
-    buttonCaps.push(disc(charcoal, x, 2.018, buttonZ, 0.108, 0.032, 0.004));
-  });
-  // Recessed high-DPI OLED status strip above the transport keys.
+
+  box(controlDeckMat, bayCenterX, 2.004, bayCenterZ, bayWidth, 0.010, bayDepth, 0.014);
+
+  // Horizontal smoked-glass OLED status display (left-top of control bay)
   const screenCanvas = document.createElement("canvas");
-  screenCanvas.width = 2048;
-  screenCanvas.height = 384;
+  screenCanvas.width = 1024;
+  screenCanvas.height = 192;
   const screenCtx = screenCanvas.getContext("2d")!;
-  screenPrint(screenCtx, { playing: false, side: "A1", track: "RESORT", time: "00:00" });
+  audio.crossOrigin = "anonymous";
+  const meters = attachMeters(audio);
   const screenTex = new T.CanvasTexture(screenCanvas);
   screenTex.colorSpace = T.SRGBColorSpace;
   screenTex.anisotropy = 16;
 
-  box(socket, 3.24, 2.003, 1.53, 0.74, 0.012, 0.132, 0.003);
+  box(socket, displayCenterX, 2.010, displayZ, 0.696, 0.008, 0.156, 0.005);
   const screenFace = mesh(
-    new T.PlaneGeometry(0.71, 0.112),
+    new T.PlaneGeometry(0.674, 0.136),
     new T.MeshPhysicalMaterial({
       map: screenTex,
       emissiveMap: screenTex,
       emissive: new T.Color(0xffffff),
-      emissiveIntensity: 0.84,
-      roughness: 0.1,
+      emissiveIntensity: 0.86,
+      roughness: 0.08,
       metalness: 0.0,
-      clearcoat: 0.95,
-      clearcoatRoughness: 0.06,
+      clearcoat: 0.96,
+      clearcoatRoughness: 0.05,
       ior: 1.5,
     }),
-    3.24,
-    2.01,
-    1.53,
+    displayCenterX,
+    2.0146,
+    displayZ,
   );
   screenFace.rotation.x = -Math.PI / 2;
   screenFace.castShadow = false;
   let lastScreenKey = "";
+  // Keep listening time independent of the stylus position and media source.
+  let accumulatedMs = 0;
+  let runningSince: number | null = null;
   function updateScreen(active: boolean, seconds: number) {
-    const mins = Math.floor(seconds / 60);
-    const secs = Math.floor(seconds % 60);
-    const time = `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
-    const key = `${active}-${time}`;
+    const starts = records[current].starts;
+    const index = Math.max(0, starts.findLastIndex(start => start <= seconds));
+    const now = performance.now();
+    if (active) {
+      runningSince ??= now;
+    } else if (runningSince !== null) {
+      accumulatedMs += now - runningSince;
+      runningSince = null;
+    }
+    const elapsed = Math.floor((accumulatedMs + now - (runningSince ?? now)) / 1000);
+    const frame = active && !audio.paused ? Math.floor(now / 50) : -1;
+    const key = `${current}-${index}-${elapsed}-${frame}`;
     if (key === lastScreenKey) return;
     lastScreenKey = key;
     screenPrint(screenCtx, {
-      playing: active,
-      rpm: "33⅓ RPM",
-      side: "A1",
-      track: "RESORT",
-      time,
+      track: index + 1,
+      time: [Math.floor(elapsed / 60), elapsed % 60].map(n => String(n).padStart(2, "0")).join(":"),
+      ...(active && meters.read()),
     });
     screenTex.needsUpdate = true;
   }
-  const knobX = 3.43,
-    knobZ = 0.96;
-  contact(knobX + 0.014, knobZ + 0.032, 0.42, 0.44);
-  disc(socket, knobX, 2.004, knobZ, 0.154, 0.008, 0.0012);
-  turned(alloy, knobX, knobZ, [
-    [0.145, 0],
-    [0.146, 0.0012],
-    [0.146, 0.1165],
-    [0.1445, 0.118],
-    [0.14, 0.118],
-    [0, 0.118],
-  ]);
-  const dot = disc(charcoal, knobX, 2.12, knobZ, 0.009, 0.004);
-  function volume(value: number) {
-    audio.volume = T.MathUtils.clamp(value, 0, 1);
-    const angle = (audio.volume - 0.5) * Math.PI * 1.5;
-    dot.position.x = knobX + 0.095 * Math.sin(angle);
-    dot.position.z = knobZ - 0.095 * Math.cos(angle);
-  }
-  volume(0.8);
-  // Subtle, understated micro-label aligned beneath the rotary level control.
-  const lettering = surface(1000, 400, (c) => {
-    c.fillStyle = "#525156";
-    c.textAlign = "center";
-    c.textBaseline = "middle";
-    c.font = '500 34px "Helvetica Neue", Arial, sans-serif';
-    c.fillText("L E V E L", 500, 200);
+
+  // Three low-profile machined playback buttons aligned cleanly beneath the horizontal display
+  const buttonCaps: T.Mesh[] = [];
+  buttons.forEach((x) => {
+    contact(x - 0.003, buttonZ + 0.012, 0.215, 0.30, 2.010);
+    // Precision recessed bezel collar + low-profile beveled dark anodized cap
+    disc(socket, x, 2.010, buttonZ, 0.088, 0.008, 0.0015);
+    buttonCaps.push(disc(charcoal, x, 2.0175, buttonZ, 0.080, 0.020, 0.003));
   });
-  const print = mesh(
-    new T.PlaneGeometry(0.65, 0.26),
+
+  // Silkscreened 270° radial graduation scale + LEVEL legend inside the right section of the bay
+  const scaleTex = surface(1024, 1024, knobScalePrint);
+  const scaleDecal = mesh(
+    new T.PlaneGeometry(0.46, 0.46),
     new T.MeshStandardMaterial({
-      map: lettering,
+      map: scaleTex,
       transparent: true,
       depthWrite: false,
       roughness: 0.48,
@@ -1349,17 +1465,77 @@ export function createPlayer(
       polygonOffsetFactor: -1,
     }),
     knobX,
-    2.005,
-    knobZ + 0.225,
+    2.0102,
+    knobZ + 0.026,
   );
-  print.rotation.x = -Math.PI / 2;
-  print.castShadow = false;
+  scaleDecal.rotation.x = -Math.PI / 2;
+  scaleDecal.castShadow = false;
+
+  // Precision machined rotary volume encoder seated beside the display & transport block
+  contact(knobX + 0.010, knobZ + 0.022, 0.38, 0.42, 2.010);
+  disc(socket, knobX, 2.0105, knobZ, 0.150, 0.008, 0.0012);
+  disc(armDarkMetal, knobX, 2.012, knobZ, 0.144, 0.007, 0.001);
+
+  const knobPivot = new T.Group();
+  knobPivot.position.set(knobX, 2.009, knobZ);
+  scene.add(knobPivot);
+
+  const knobProfile = [
+    [0.132, 0.0],
+    [0.138, 0.006],
+    [0.138, 0.104],
+    [0.131, 0.112],
+    [0.124, 0.112],
+    [0.060, 0.110],
+    [0.0, 0.1095],
+  ].map(([r, y]) => new T.Vector2(r, y));
+  const knobBody = new T.Mesh(new T.LatheGeometry(knobProfile, 128), armMetal);
+  knobBody.castShadow = knobBody.receiveShadow = true;
+  knobPivot.add(knobBody);
+
+  // Fine machined barrel fluting (36 ridges) echoing the tonearm VTA collar language
+  const fluteGeo = new T.BoxGeometry(0.0055, 0.088, 0.007);
+  for (let k = 0; k < 36; k++) {
+    const a = (k * Math.PI * 2) / 36;
+    const ridge = new T.Mesh(fluteGeo, armDarkMetal);
+    ridge.position.set(Math.cos(a) * 0.1375, 0.055, Math.sin(a) * 0.1375);
+    ridge.rotation.y = -a;
+    ridge.castShadow = ridge.receiveShadow = true;
+    knobPivot.add(ridge);
+  }
+
+  // Crisp milled indicator slot + orange-accented pointer pip on the rotating crown
+  const dot = new T.Mesh(
+    new RoundedBoxGeometry(0.011, 0.005, 0.044, 3, 0.002),
+    orange,
+  );
+  dot.position.set(0, 0.1125, -0.088);
+  dot.castShadow = false;
+  knobPivot.add(dot);
+
+  function volume(value: number) {
+    audio.volume = T.MathUtils.clamp(value, 0, 1);
+    const angle = (audio.volume - 0.5) * Math.PI * 1.5;
+    knobPivot.rotation.y = -angle;
+  }
+  volume(0.8);
+
   const buttonGlyphs = [
     glyph("previous", buttons[0]),
-    glyph("next", buttons[1]),
-    glyph("play", buttons[2]),
+    glyph("play", buttons[1]),
+    glyph("next", buttons[2]),
   ];
   for (const part of scene.children.slice(deckStart)) part.position.y += 2.45;
+
+  const record = new T.Group();
+  const spindle = new T.Vector3(1.22, 4.675, 0);
+  record.position.copy(spindle);
+  scene.add(record);
+  for (const part of recordParts) record.attach(part);
+  let swapping = false;
+  let swapFrame = 0;
+  const grip = new T.Vector3();
+  let gripOpen = 0;
 
   // Unified world-space first-person humanoid rig (single continuous skeleton, real 3D depth occlusion,
   // world-space analytic 2-bone IK + object-specific grip poses & contact anchors).
@@ -1373,8 +1549,8 @@ export function createPlayer(
 
   const buttonCapBaseY = buttonCaps[0].position.y;
   const buttonGlyphBaseY = buttonGlyphs[0].position.y;
-  const buttonCapTopY = buttonCapBaseY + 0.016; // 4.484 exact cap top surface
-  const knobGripY = 4.564; // Upper machined wall of the 4.45..4.568 volume cylinder (plinth-clear at all angles)
+  const buttonCapTopY = buttonCapBaseY + 0.010; // 4.4775 exact low-profile cap top surface
+  const knobGripY = 4.558; // Upper machined barrel of the 4.459..4.571 rotary volume encoder
   const vinylTopY = 4.675; // Exact vinyl playing surface
 
   const gripWorld = new T.Vector3();
@@ -1511,8 +1687,8 @@ export function createPlayer(
         wantPress = 1;
         nextAnchorMode = "press";
         const bx = buttons[armPressIdx];
-        const hoverY = buttonCapTopY + 0.22;
-        const pressedY = buttonCapTopY - 0.015;
+        const hoverY = buttonCapTopY + 0.20;
+        const pressedY = buttonCapTopY - 0.011;
 
         if (elapsed < 160) {
           // Phase 1: Arc cleanly over the target button cap
@@ -1552,7 +1728,7 @@ export function createPlayer(
     }
 
     // Determine active non-button hardware interactions
-    const isPlaying = !audio.paused && !audio.ended && !audio.error;
+    const isPlaying = album.playing;
     const turningVolume = !pressingNow && dialDrag !== null;
     const draggingVinyl = !pressingNow && !turningVolume && drag?.mode === "vinyl" && album.dragging;
     const draggingTonearm =
@@ -1571,6 +1747,7 @@ export function createPlayer(
       !pressingNow && !turningVolume && !draggingVinyl && !draggingTonearm && now < vinylReleaseUntil;
 
     const interacting =
+      swapping ||
       pressingNow ||
       turningVolume ||
       draggingVinyl ||
@@ -1607,9 +1784,9 @@ export function createPlayer(
       const yawFollow = reduced.matches ? 1 : 1 - Math.exp(-18 * dt);
       knobSmoothYaw = T.MathUtils.lerp(knobSmoothYaw, desiredDeltaYaw, yawFollow);
 
-      const baseYaw = -0.08;
-      // Keep totalYaw <= +0.20 so wristX stays <= 3.55 and right palm edge stays < 4.00 (strictly clear of x = 4.24 wood wall!)
-      const totalYaw = T.MathUtils.clamp(baseYaw + knobSmoothYaw * 0.48, -0.68, 0.20);
+      const baseYaw = -0.14;
+      // Keep totalYaw <= +0.16 so wristX stays <= 3.55 and right palm edge stays < 4.00 (strictly clear of x = 4.24 wood wall!)
+      const totalYaw = T.MathUtils.clamp(baseYaw + knobSmoothYaw * 0.48, -0.68, 0.16);
       const sy = Math.sin(totalYaw);
       const cy = Math.cos(totalYaw);
       const horiz = 0.81;
@@ -1628,7 +1805,7 @@ export function createPlayer(
       smoothTime = turningVolume ? 0.042 : 0.085;
     }
     // 3. RECORD HANDLING — Dual-fingertip pad contact on vinyl surface with natural arched wrist
-    else if (draggingVinyl || vinylReleasing) {
+    else if (swapping || draggingVinyl || vinylReleasing) {
       wantRecord = 1;
       nextAnchorMode = "record";
       const dragElapsed = drag ? now - drag.startTime : 999;
@@ -1646,6 +1823,10 @@ export function createPlayer(
       }
       targetAnchor.copy(draggingVinyl ? vinylContactTarget : lastReleaseAnchor);
       targetAnchor.y = vinylTopY + lift;
+      if (swapping) {
+        targetAnchor.copy(grip);
+        wantGripOpen = gripOpen;
+      }
 
       // Align forearm & fingers naturally along shoulder -> vinyl contact direction
       playerRig.getShoulderWorld(shoulderRef);
@@ -1661,7 +1842,7 @@ export function createPlayer(
       dirFwd.normalize();
       dirPalm.set(-0.12, -0.98, 0.10).normalize();
       playerRig.buildHandQuat(dirFwd, dirPalm, targetHandQuat);
-      smoothTime = draggingVinyl ? 0.045 : 0.09;
+      smoothTime = swapping ? 0.025 : draggingVinyl ? 0.045 : 0.09;
     }
     // 4. TONEARM MANIPULATION — Delicate precision pinch on outer headshell finger-lift tab
     else if (draggingTonearm || tonearmReleasing) {
@@ -1757,7 +1938,12 @@ export function createPlayer(
       poseGripOpen = wantGripOpen;
       armInteractWeight = wantInteractWeight;
     } else {
-      smoothDampVec3(curAnchor, targetAnchor, velAnchor, smoothTime, dt);
+      if (swapping) {
+        curAnchor.copy(targetAnchor);
+        velAnchor.set(0, 0, 0);
+      } else {
+        smoothDampVec3(curAnchor, targetAnchor, velAnchor, smoothTime, dt);
+      }
       const quatFollow = 1 - Math.exp(-(interacting ? 15 : 8.5) * dt);
       curHandQuat.slerp(targetHandQuat, quatFollow);
       const poseSmooth = interacting ? 0.055 : 0.11;
@@ -1779,7 +1965,7 @@ export function createPlayer(
 
     // Smooth hardware collision clearance around the tall right speaker cabinet
     // (box: x in [4.24, 7.42], y <= 5.32, z <= 2.27) so transitioning hands never clip walnut geometry
-    if (curAnchor.x > 4.02 && curAnchor.z < 2.48 && curAnchor.y < 5.56) {
+    if (!swapping && curAnchor.x > 4.02 && curAnchor.z < 2.48 && curAnchor.y < 5.56) {
       const penX = curAnchor.x - 4.02;
       const penZ = 2.48 - curAnchor.z;
       const penY = 5.56 - curAnchor.y;
@@ -1821,7 +2007,7 @@ export function createPlayer(
       const bx = buttons[armPressIdx];
       const horizDist = Math.hypot(curAnchor.x - bx, curAnchor.z - buttonZ);
       if (horizDist < 0.085 && curAnchor.y < buttonCapTopY) {
-        const travel = T.MathUtils.clamp(buttonCapTopY - curAnchor.y, 0, 0.016);
+        const travel = T.MathUtils.clamp(buttonCapTopY - curAnchor.y, 0, 0.011);
         buttonCaps[armPressIdx].position.y = buttonCapBaseY - travel;
         buttonGlyphs[armPressIdx].position.y = buttonGlyphBaseY - travel;
       }
@@ -1875,25 +2061,34 @@ export function createPlayer(
     );
   }
   const reduced = window.matchMedia("(prefers-reduced-motion: reduce)");
+  const initialTimeSec = options?.initialTime ?? 0;
+  const startPlaying = Boolean(options?.autoplay);
+  const initialGrooveAngle = startPlaying
+    ? angleFor(radiusAt(initialTimeSec))
+    : parked;
   let spinFrame = 0,
     last = 0,
     start = 0,
     from = 0,
     lift = 0,
-    target = parked,
+    target = initialGrooveAngle,
     moving = false;
-  const album = createAlbum(audio, spin);
+  let album = createAlbum(audio, spin, {
+    initialTime: initialTimeSec,
+    autoplay: startPlaying,
+  });
   pivot.rotation.order = "YXZ";
-  pivot.rotation.y = parked;
-  pivot.rotation.x = -0.044;
+  pivot.rotation.y = initialGrooveAngle;
+  pivot.rotation.x = startPlaying ? 0 : -0.044;
+  updateScreen(startPlaying, album.time);
   function spin() {
     cancelAnimationFrame(spinFrame);
     if (disposed) return;
     const now = performance.now();
-    const active = !audio.paused && !audio.ended && !audio.error;
+    const active = album.playing;
     updateScreen(active, album.time);
     const next =
-      album.dragging || active ? angleFor(radiusAt(album.time)) : parked;
+      album.dragging || active ? angleFor(records[current].radiusAt(album.time)) : parked;
     if (album.dragging || reduced.matches) {
       moving = false;
       pivot.rotation.y = next;
@@ -1915,7 +2110,7 @@ export function createPlayer(
         : active
           ? 0
           : -0.044;
-      if (active && last && audio.readyState >= 3) {
+      if (active && last) {
         const boost = moving ? 1 + 4 * Math.sin(Math.PI * t) : 1;
         label.rotation.z -=
           ((Math.min(100, now - last) * Math.PI * 2) / 1800) * boost;
@@ -1939,13 +2134,18 @@ export function createPlayer(
       shadowLift = pivot.rotation.x;
     }
     draw();
-    if (!reduced.matches && (moving || (active && audio.readyState >= 3)))
+    if (!reduced.matches && (moving || active))
       spinFrame = requestAnimationFrame(spin);
+  }
+  if (startPlaying) {
+    last = performance.now();
   }
   let lifted = false,
     shadowAngle = 0,
     shadowLift = 0;
   reduced.addEventListener("change", spin);
+  const refreshTime = () => { if (reduced.matches) spin(); };
+  audio.addEventListener("timeupdate", refreshTime);
   const baseShadow = surface(512, 512, (c) => {
     c.filter = "blur(16px)";
     c.fillStyle = "#100d0a";
@@ -1992,17 +2192,116 @@ export function createPlayer(
   }
 
   // Camera stops: angled deck, overhead, then a square-on sleeve view.
+  // Plus optional MineReconstruct-inspired cinematic left-to-right architectural orbit intro.
   let progress = 0,
     focused: 0 | 1 | 2 = 0,
     frame = 0;
+  const wantIntroSpin = Boolean(options?.introSpin) && !reduced.matches;
+  let introActive = wantIntroSpin;
+  let introStarted = false;
+  let introStartTime = 0;
+  let introProgress = wantIntroSpin ? 0 : 1;
+  let introFrame = 0;
+  const INTRO_DURATION_MS = 3400;
+  const introLookAt = new T.Vector3();
+
+  if (wantIntroSpin) {
+    playerRig.setOpacity(0);
+  }
+
+  function applyIntroCamera(u: number) {
+    // Cinematic architectural glide: already smoothly in motion on reveal, silky deceleration into hero pose.
+    const clamped = T.MathUtils.clamp(u, 0, 1);
+    const smooth = T.MathUtils.smoothstep(clamped, 0, 1);
+    const decel = 1 - Math.pow(1 - clamped, 2.75);
+    const e = 0.28 * smooth + 0.72 * decel;
+
+    const heroHeight = Math.max(4.65, 6.32 / camera.aspect);
+    const fov = T.MathUtils.lerp(28, 20, e);
+    if (Math.abs(camera.fov - fov) > 1e-4) {
+      camera.fov = fov;
+      camera.updateProjectionMatrix();
+    }
+    const heroDistance =
+      heroHeight / (2 * Math.tan(T.MathUtils.degToRad(20 / 2)));
+    const distance = T.MathUtils.lerp(heroDistance * 0.78, heroDistance, e);
+    const pitch = T.MathUtils.lerp(0.43, 0.79, e);
+    // Sweep ~93deg smoothly from far left-front (-71deg) across the spinning record to hero right-front (+22.3deg)
+    const yaw = T.MathUtils.lerp(-1.24, 0.39, e);
+    const tx = T.MathUtils.lerp(1.28, center, e);
+    const ty = T.MathUtils.lerp(4.60, 4.46, e);
+    const tz = T.MathUtils.lerp(0.06, 0.0, e);
+
+    currentCamPitch = pitch;
+    currentSleeveZoom = 0;
+    camera.position.set(
+      tx + Math.sin(yaw) * Math.cos(pitch) * distance,
+      ty + Math.sin(pitch) * distance,
+      tz + Math.cos(yaw) * Math.cos(pitch) * distance,
+    );
+    introLookAt.set(tx, ty, tz);
+    camera.lookAt(introLookAt);
+
+    // Keep first-person holographic rig cleanly invisible during the wide exterior orbit,
+    // then materialize it smoothly as the camera arrives at the seated hero perspective.
+    const rigAlpha = T.MathUtils.smoothstep(clamped, 0.76, 1.0);
+    playerRig.setOpacity(rigAlpha);
+    if (rigAlpha > 0.01) {
+      updateTestArm(performance.now());
+    }
+    draw();
+  }
+
+  function finishIntro() {
+    if (!introActive) return;
+    introActive = false;
+    introProgress = 1;
+    cancelAnimationFrame(introFrame);
+    introFrame = 0;
+    if (camera.fov !== 20) {
+      camera.fov = 20;
+      camera.updateProjectionMatrix();
+    }
+    playerRig.setOpacity(1);
+    pose();
+  }
+
+  function startIntroIfNeeded() {
+    if (!introActive || introStarted || disposed) return;
+    introStarted = true;
+    introStartTime = 0;
+    const tickIntro = (now: number) => {
+      introFrame = 0;
+      if (disposed || !introActive) return;
+      if (!introStartTime) introStartTime = now;
+      introProgress = T.MathUtils.clamp((now - introStartTime) / INTRO_DURATION_MS, 0, 1);
+      if (introProgress >= 1) {
+        finishIntro();
+        return;
+      }
+      applyIntroCamera(introProgress);
+      introFrame = requestAnimationFrame(tickIntro);
+    };
+    applyIntroCamera(0);
+    introFrame = requestAnimationFrame(tickIntro);
+  }
+
   function pose() {
+    if (introActive) {
+      applyIntroCamera(introProgress);
+      return;
+    }
+    if (camera.fov !== 20) {
+      camera.fov = 20;
+      camera.updateProjectionMatrix();
+    }
     const t = T.MathUtils.smoothstep(progress, 0, 1);
     const zoom = T.MathUtils.smoothstep(progress, 1, 2);
     const height = T.MathUtils.lerp(
       Math.max(4.65, 6.32 / camera.aspect),
       T.MathUtils.lerp(
         Math.max(5.55, 8.95 / camera.aspect),
-        3.23 / Math.min(1, camera.aspect),
+        4.38 / Math.min(1, camera.aspect),
         zoom,
       ),
       t,
@@ -2021,15 +2320,21 @@ export function createPlayer(
       4.46 + 0.912 * zoom + Math.sin(pitch) * distance,
       0.22 * t * (1 - zoom) + 0.035 * zoom + Math.cos(yaw) * Math.cos(pitch) * distance,
     );
-    camera.rotation.set(-pitch, yaw, sleeve.rotation.y * zoom, "YXZ");
+    camera.rotation.set(-pitch, yaw, -0.047 * zoom, "YXZ");
+    if (progress === 2 && lastPointer) {
+      camera.updateMatrixWorld();
+      hover(lastPointer);
+    }
     if (updateTestArm(performance.now()) && !armFrame && !reduced.matches) {
       armFrame = requestAnimationFrame(armTick);
     }
     draw();
   }
   function focus(next: 0 | 1 | 2) {
+    if (introActive) finishIntro();
     if (next === focused) return;
     focused = next;
+    highlightSleeve(null);
     canvas.setAttribute("aria-pressed", String(next > 0));
     cancelAnimationFrame(frame);
     let last = performance.now();
@@ -2046,6 +2351,101 @@ export function createPlayer(
       pose();
     } else frame = requestAnimationFrame(tick);
   }
+  function changeRecord() {
+    if (swapping || drag || dialDrag) return;
+    swapping = true;
+    const next = alternate();
+    const outgoing = sleeves[current];
+    const incoming = sleeves[next];
+    const started = performance.now();
+    const reachFrom = curAnchor.clone();
+    const rim = new T.Vector3();
+    const corner = new T.Vector3();
+    const pocketY = front.y - 0.013;
+    const finish = 6150;
+    album.dispose();
+    spin();
+    focus(1);
+
+    function exchange(now: number) {
+      if (disposed) return;
+      const t = reduced.matches ? finish : Math.min(finish, now - started);
+      const ease = (a: number, b: number) => T.MathUtils.smoothstep(t, a, b);
+      const arc = (u: number) => Math.sin(Math.PI * u);
+
+      // Clear the spindle first. Square the rim with the opening, then
+      // feed it in with a short final push from the trailing edge.
+      const lift = ease(805, 1260);
+      const carry = ease(965, 1560);
+      const feed = 0.88 * ease(1530, 2190) + 0.12 * ease(2180, 2440);
+      const pull = 0.13 * ease(4230, 4470) + 0.87 * ease(4490, 5170);
+      const returnArc = ease(5120, 5670);
+      const lower = ease(5650, 5980);
+      const inPocket = feed - pull;
+      const across = carry - returnArc;
+      record.position.set(
+        spindle.x + 1.03 * across + (front.x - spindle.x - 1.03) * inPocket,
+        spindle.y + (pocketY - spindle.y) * (lift - lower)
+          + 0.26 * arc(carry) + 0.18 * arc(returnArc),
+        front.z * across + 0.22 * arc(carry) - 0.12 * arc(returnArc),
+      );
+      record.rotation.z = 0.075 * arc(carry) - 0.058 * arc(returnArc);
+      record.rotation.y = -0.17 * across + 0.12 * inPocket;
+      record.visible = t < 2440 || t >= 4230;
+
+      // Draw the filled jacket to the left by its near corner. Slip it
+      // beneath the other jacket, then pull the new one into reach.
+      const drawOut = ease(2740, 3230);
+      const tuck = ease(3390, 3900);
+      const restack = ease(3990, 4210);
+      const drop = ease(3220, 3400);
+      outgoing.position.lerpVectors(front, rear, drop);
+      outgoing.position.x -= 3.62 * (drawOut - tuck) + (rear.x - front.x) * (drop - tuck);
+      outgoing.position.z += 0.25 * arc(drawOut) + 0.11 * arc(tuck);
+      outgoing.rotation.y = -0.047 + 0.115 * drop - 0.085 * arc(drawOut);
+      incoming.position.lerpVectors(rear, front, restack);
+      incoming.position.y = rear.y + (front.y - rear.y) * ease(3390, 3550);
+      incoming.rotation.y = 0.068 - 0.115 * restack;
+
+      // Move the fingertips between physical contact points with a small
+      // wrist lift on release. Keep the grip attached throughout each pull.
+      rim.set(-1.36 - 0.15 * inPocket, 0, 0.24).applyEuler(record.rotation).add(record.position);
+      const reach = ease(260, 770);
+      grip.lerpVectors(reachFrom, rim, reach);
+      grip.y += 0.65 * arc(reach);
+      const takeCorner = ease(2420, 2730);
+      const releaseCorner = ease(3860, 4020);
+      corner.set(-1.46, 0.012, 1.15).applyEuler(outgoing.rotation).add(outgoing.position);
+      grip.lerp(corner, takeCorner - releaseCorner);
+      if (t >= 3860 && t < 4230) {
+        rim.set(-1.51, 0.01, 0.24).applyEuler(incoming.rotation).add(incoming.position);
+        grip.lerpVectors(corner, rim, releaseCorner);
+      }
+      gripOpen = 1 - ease(600, 810) + arc(takeCorner) + arc(releaseCorner) + ease(5960, finish);
+      grip.y += 0.16 * arc(takeCorner) + 0.21 * arc(releaseCorner) + 0.16 * ease(5980, finish);
+      if (t >= 3320 && current !== next) {
+        current = next;
+        grooves.material = surfaces[current];
+        labelMaterial.map = current === "compro" ? comproCover : jackets[0];
+        labelMaterial.needsUpdate = true;
+        label.rotation.z = 0;
+        album = createAlbum(audio, spin, { record: current });
+        updateScreen(false, 0);
+      }
+      renderer.shadowMap.needsUpdate = true;
+      if (t < finish) {
+        swapFrame = requestAnimationFrame(exchange);
+      } else {
+        swapping = false;
+        record.position.copy(spindle);
+        album.start();
+      }
+      updateTestArm(now);
+      draw();
+    }
+    exchange(started);
+  }
+
   const ray = new T.Raycaster();
   const bay = new T.Box3(
     new T.Vector3(-0.98, 0.85, -2.3),
@@ -2074,20 +2474,27 @@ export function createPlayer(
     return point ? Math.hypot(point.x - 1.22, point.z) : 1.49;
   }
   function action(event: MouseEvent) {
-    if (focused === 2) return "return";
+    if (swapping) return "busy";
     const hit = hitsPlayer(event);
-    if (focused === 1 && ray.intersectObject(back).length) return "sleeve";
+    const [picked] = ray.intersectObjects(Object.values(sleeves), true);
+    if (focused === 2)
+      return !picked ? "return" : picked.object.parent === sleeves[alternate()] ? "change" : "current";
+    if (picked) return "sleeve";
     if (!hit) return "outside";
 
-    const button = ray.ray.intersectPlane(
-      new T.Plane(new T.Vector3(0, 1, 0), -4.59),
+    const knobHit = ray.ray.intersectPlane(
+      new T.Plane(new T.Vector3(0, 1, 0), -4.53),
       new T.Vector3(),
     );
-    if (button && Math.hypot(button.x - knobX, button.z - knobZ) < 0.26)
+    if (knobHit && Math.hypot(knobHit.x - knobX, knobHit.z - knobZ) < 0.21)
       return "volume";
-    if (button && Math.abs(button.z - buttonZ) < 0.14) {
-      const i = buttons.findIndex((x) => Math.abs(x - button.x) < 0.125);
-      if (i >= 0) return [-1, 1, 0][i];
+    const button = ray.ray.intersectPlane(
+      new T.Plane(new T.Vector3(0, 1, 0), -buttonCapTopY),
+      new T.Vector3(),
+    );
+    if (button && Math.abs(button.z - buttonZ) < 0.105) {
+      const i = buttons.findIndex((x) => Math.abs(x - button.x) < 0.098);
+      if (i >= 0) return i - 1;
     }
     if (!focused) return "focus";
     // Distinguish direct tonearm manipulation from vinyl record handling
@@ -2116,7 +2523,7 @@ export function createPlayer(
     const act = action(event);
     if (event.isPrimary && event.button === 0 && typeof act === "number") {
       buttonPressedOnDown = true;
-      triggerButtonPress(act === -1 ? 0 : act === 1 ? 1 : 2);
+      triggerButtonPress(act + 1);
       return;
     }
     if (event.isPrimary && event.button === 0 && act === "volume") {
@@ -2175,9 +2582,11 @@ export function createPlayer(
       return;
     }
     const target = action(event);
+    if (target === "busy") return;
+    if (target === "change") return changeRecord();
     if (typeof target === "number") {
       if (!buttonPressedOnDown) {
-        triggerButtonPress(target === -1 ? 0 : target === 1 ? 1 : 2);
+        triggerButtonPress(target + 1);
       }
       buttonPressedOnDown = false;
       album.transport(target);
@@ -2185,6 +2594,7 @@ export function createPlayer(
     canvas.style.cursor = "";
   }
   function hover(event: PointerEvent) {
+    lastPointer = event.pointerType === "touch" ? null : event;
     const rect = canvas.getBoundingClientRect();
     if (rect.width > 0 && rect.height > 0) {
       pointerLookX = T.MathUtils.clamp(
@@ -2199,6 +2609,9 @@ export function createPlayer(
       );
     }
     const target = action(event);
+    if (lastPointer) {
+      highlightSleeve(target === "change" ? sleeves[alternate()] : target === "current" ? sleeves[current] : null);
+    }
     if (dialDrag?.id === event.pointerId) {
       volume(dialDrag.value + (dialDrag.y - event.clientY) / 150);
       scheduleArmTick();
@@ -2222,34 +2635,35 @@ export function createPlayer(
             clampVinylContact(vinylContactTarget);
           }
         }
-        album.scrub(timeAt(groove()));
+        album.scrub(records[current].timeAt(groove()));
         scheduleArmTick();
       }
       return;
     }
     canvas.style.cursor =
-      typeof target === "number"
+      typeof target === "number" || target === "change"
         ? "pointer"
         : target === "vinyl" || target === "tonearm"
           ? "grab"
           : target === "focus" || target === "sleeve"
             ? "zoom-in"
-            : target === "return" || (target === "outside" && focused)
+            : target === "current" || target === "return" || (target === "outside" && focused)
               ? "zoom-out"
               : "default";
   }
   function key(event: KeyboardEvent) {
-    if (event.repeat) return;
+    if (event.repeat || swapping) return;
+    if (focused === 2 && event.key === "Enter") return changeRecord();
     if (event.key === "Escape") focus(focused === 2 ? 1 : 0);
     if (event.key === "Enter") focus(focused === 1 ? 0 : 1);
     if (event.key.toLowerCase() === "s") focus(focused === 2 ? 1 : 2);
     if (event.key === " ") {
       event.preventDefault();
-      triggerButtonPress(2);
+      triggerButtonPress(1);
       album.transport();
     }
     if (event.key === "ArrowRight") {
-      triggerButtonPress(1);
+      triggerButtonPress(2);
       album.transport(1);
     }
     if (event.key === "ArrowLeft") {
@@ -2263,6 +2677,7 @@ export function createPlayer(
   canvas.addEventListener("lostpointercapture", release);
   canvas.addEventListener("click", click);
   canvas.addEventListener("pointermove", hover);
+  canvas.addEventListener("pointerleave", leaveSleeves);
   canvas.addEventListener("keydown", key);
   // Pinch zoom normally magnifies the canvas bitmap. Render just the visible
   // camera sub-frustum instead, keeping pixel cost independent of magnification.
@@ -2307,13 +2722,37 @@ export function createPlayer(
   viewport?.addEventListener("resize", resize);
   viewport?.addEventListener("scroll", resize);
   resize();
+  if (options?.immediateReveal) {
+    startIntroIfNeeded();
+  }
+  if (startPlaying) {
+    album.start();
+  }
 
   if (process.env.NODE_ENV !== "production") {
     let customCam = false;
     (window as unknown as Record<string, unknown>).__playerDebug = {
       isReady: () => playerRig.isReady(),
+      getState: () => ({
+        playing: album.playing,
+        time: album.time,
+        introActive,
+        introProgress,
+        audioPaused: audio.paused,
+        audioSrc: audio.src,
+      }),
+      setIntroProgress: (u: number) => {
+        customCam = false;
+        cancelAnimationFrame(introFrame);
+        introFrame = 0;
+        introActive = u < 1;
+        introProgress = T.MathUtils.clamp(u, 0, 1);
+        if (introActive) applyIntroCamera(introProgress);
+        else finishIntro();
+      },
       setProgress: (p: number) => {
         customCam = false;
+        if (introActive) finishIntro();
         progress = T.MathUtils.clamp(p, 0, 2);
         focused = p >= 1.5 ? 2 : p >= 0.5 ? 1 : 0;
         pose();
@@ -2354,11 +2793,13 @@ export function createPlayer(
         const tip = playerRig.getIndexTipWorld(new T.Vector3());
         const pinch = playerRig.getPinchCenterWorld(new T.Vector3());
         const sh = playerRig.getShoulderWorld(new T.Vector3());
+        knobPivot.updateMatrixWorld(true);
+        const dotWorld = dot.getWorldPosition(new T.Vector3());
         return {
           buttons: buttons.map((bx) => [bx, buttonCapTopY, buttonZ]),
           buttonCapYs: buttonCaps.map((c) => c.position.y),
           knob: [knobX, knobGripY, knobZ],
-          knobDot: [dot.position.x, dot.position.y, dot.position.z],
+          knobDot: [dotWorld.x, dotWorld.y, dotWorld.z],
           volume: audio.volume,
           headshellGrip: [gripWorld.x, gripWorld.y, gripWorld.z],
           vinylCenter: [1.22, vinylTopY, 0],
@@ -2381,7 +2822,12 @@ export function createPlayer(
     cancelAnimationFrame(pendingDraw);
     cancelAnimationFrame(spinFrame);
     cancelAnimationFrame(armFrame);
+    cancelAnimationFrame(introFrame);
     scene.remove(playerRig.group);
+    cancelAnimationFrame(swapFrame);
+    surfaces[alternate()].dispose();
+    audio.removeEventListener("timeupdate", refreshTime);
+    meters.dispose();
     playerRig.dispose();
     album.dispose();
     canvas.removeEventListener("pointerdown", down);
@@ -2392,6 +2838,7 @@ export function createPlayer(
     cancelAnimationFrame(frame);
     canvas.removeEventListener("click", click);
     canvas.removeEventListener("pointermove", hover);
+    canvas.removeEventListener("pointerleave", leaveSleeves);
     canvas.removeEventListener("keydown", key);
     observer.disconnect();
     viewport?.removeEventListener("resize", resize);

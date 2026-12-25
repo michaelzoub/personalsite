@@ -91,32 +91,78 @@ export function keyPrint(symbol: string) {
     const scale = c.canvas.width / 256;
     c.save();
     c.scale(scale, scale);
-    c.fillStyle = symbol === "play" || symbol === "pause" ? "#ff521a" : "#e6e5e0";
+    c.fillStyle = symbol === "play" || symbol === "pause" ? "#ff4d17" : "#dcdbd6";
     c.translate(128, 128);
+    c.scale(3.8, 3.8);
     if (symbol === "pause") {
-      c.fillRect(-20, -24, 12, 48);
-      c.fillRect(8, -24, 12, 48);
+      c.fillRect(-18, -22, 11, 44);
+      c.fillRect(7, -22, 11, 44);
       c.restore();
       return;
     }
+    // Balance the triangle against its heavier left edge.
+    if (symbol === "play") c.translate(5, 0);
     if (symbol === "previous") c.scale(-1, 1);
     c.beginPath();
-    c.moveTo(-20, -24);
-    c.lineTo(18, 0);
-    c.lineTo(-20, 24);
+    c.moveTo(-18, -21);
+    c.lineTo(16, 0);
+    c.lineTo(-18, 21);
     c.closePath();
     c.fill();
-    if (symbol !== "play") c.fillRect(19, -24, 7, 48);
+    if (symbol !== "play") c.fillRect(17, -21, 6, 42);
     c.restore();
   };
 }
 
-export function portLabelPrint(text: string, bg: string, fg: string) {
+/**
+ * Precision 270-degree radial graduation scale + understated micro-legend
+ * silkscreened onto the anodized control bay around the rotary level encoder.
+ */
+export function knobScalePrint(c: CanvasRenderingContext2D) {
+  const w = c.canvas.width;
+  const h = c.canvas.height;
+  const s = w / 512;
+  c.save();
+  c.scale(s, s);
+  c.clearRect(0, 0, 512, h / s);
+
+  const cx = 256;
+  const cy = 228;
+  const ticks = 11; // 0..10 evenly across 270 deg (-135 deg to +135 deg from 12 o'clock)
+  for (let i = 0; i < ticks; i++) {
+    const t = i / (ticks - 1);
+    const angle = (t - 0.5) * Math.PI * 1.5 - Math.PI / 2;
+    const major = i === 0 || i === 5 || i === ticks - 1;
+    const r0 = major ? 174 : 178;
+    const r1 = major ? 196 : 191;
+    c.strokeStyle = i === ticks - 1 ? "#d94518" : major ? "#3d3e42" : "#6c6d72";
+    c.lineWidth = major ? 4.2 : 2.6;
+    c.lineCap = "round";
+    c.beginPath();
+    c.moveTo(cx + Math.cos(angle) * r0, cy + Math.sin(angle) * r0);
+    c.lineTo(cx + Math.cos(angle) * r1, cy + Math.sin(angle) * r1);
+    c.stroke();
+  }
+
+  // Min / Max micro-dots at arc ends
+  c.fillStyle = "#4b4c52";
+  c.font = '600 22px "Helvetica Neue", -apple-system, Arial, sans-serif';
+  c.textAlign = "center";
+  c.textBaseline = "middle";
+  c.fillText("L E V E L", cx, 464);
+  c.restore();
+}
+
+export function portLabelPrint(text: string, bg: string | null, fg: string) {
   return (c: CanvasRenderingContext2D) => {
     const w = c.canvas.width;
     const h = c.canvas.height;
-    c.fillStyle = bg;
-    c.fillRect(0, 0, w, h);
+    if (bg) {
+      c.fillStyle = bg;
+      c.fillRect(0, 0, w, h);
+    } else {
+      c.clearRect(0, 0, w, h);
+    }
     c.fillStyle = fg;
     c.font = '600 62px "Helvetica Neue", -apple-system, Arial, sans-serif';
     c.textAlign = "center";
@@ -170,11 +216,10 @@ export function speakerGridPrint(cols = 20, rows = 6) {
 }
 
 export type ScreenState = {
-  playing: boolean;
-  rpm?: string;
-  side?: string;
-  track?: string;
-  time?: string;
+  track: number;
+  time: string;
+  levels?: number[];
+  spectrum?: Float32Array;
 };
 
 // Crisp 7-segment digit renderer with faint ghosted unlit segments (K.O. II style).
@@ -235,132 +280,90 @@ export function screenPrint(
   const vh = h / s;
   c.clearRect(0, 0, vw, vh);
 
-  // Smoked obsidian OLED glass background.
+  const white = "#f4f5ee";
+  const orange = "#ff6028";
+  const dim = "#283337";
   c.fillStyle = "#090a0d";
   c.fillRect(0, 0, vw, vh);
-
-  const ghost = "rgba(255, 255, 255, 0.08)";
-  const litWhite = "#f4f3ee";
-  const teOrange = "#ff4514";
-  const teCyan = "#2ec4ff";
-  const teAmber = "#ffaa1d";
-
-  // --- LEFT ZONE: Side badge, stereo rings, and segmented mini VU meter ---
-  c.font = '700 24px "Helvetica Neue", Arial, sans-serif';
   c.textAlign = "center";
   c.textBaseline = "middle";
+  c.font = 'bold 27px "Helvetica Neue", Arial, sans-serif';
+  c.fillStyle = white;
+  c.fillText("Track Number", 119, 36);
+  c.fillText("Elapsed", 382, 36);
+  const blue = "#50baff";
+  const track = String(state.track).padStart(2, "0");
+  [...track].forEach((digit, i) =>
+    drawSevenSeg(c, digit, 65 + 59 * i, 65, 49, 100, 11, orange, "#291b16"),
+  );
 
-  // Active white pill badge
-  c.fillStyle = litWhite;
-  c.fillRect(34, 28, 58, 34);
-  c.fillStyle = "#090a0d";
-  c.fillText(state.side ?? "A1", 63, 46);
-
-  // Ghosted inactive badge
-  c.fillStyle = ghost;
-  c.fillRect(102, 28, 34, 34);
-
-  // Stereo overlapping rings icon (orange + cyan)
-  c.lineWidth = 3.5;
-  c.strokeStyle = teOrange;
-  c.beginPath();
-  c.arc(52, 134, 14, 0, Math.PI * 2);
-  c.stroke();
-  c.strokeStyle = teCyan;
-  c.beginPath();
-  c.arc(70, 134, 14, 0, Math.PI * 2);
-  c.stroke();
-
-  // Segmented mini VU / level meter (2 columns)
-  for (let col = 0; col < 2; col++) {
-    const bx = 178 + col * 24;
-    for (let row = 0; row < 6; row++) {
-      const by = 148 - row * 22;
-      const lit = state.playing ? row < (col === 0 ? 5 : 4) : row === 0;
-      c.fillStyle = !lit
-        ? ghost
-        : row >= 4
-          ? teOrange
-          : row >= 2
-            ? teCyan
-            : litWhite;
-      c.fillRect(bx, by, 15, 14);
+  // Fit longer sessions without dropping minute or second digits.
+  c.save();
+  const width = 263 + 59 * (state.time.length - 5);
+  c.translate(382, 65);
+  c.scale(263 / width, 1);
+  let x = -width / 2;
+  for (const digit of state.time) {
+    if (digit === ":") {
+      c.fillStyle = white;
+      c.fillRect(x + 8, 24, 11, 11);
+      c.fillRect(x + 8, 65, 11, 11);
+      x += 37;
+    } else {
+      drawSevenSeg(c, digit, x, 0, 49, 100, 11, white, "#182024");
+      x += 59;
     }
   }
+  c.restore();
 
-  // --- CENTER ZONE: Crisp 7-segment time display + transport & RPM ---
-  const timeStr = state.time ?? "00:00";
-  const [m0, m1, , s0, s1] = timeStr.padEnd(5, "0").split("");
-  const segY = 24;
-  const segW = 48;
-  const segH = 92;
-  const segT = 9.5;
-  drawSevenSeg(c, m0, 294, segY, segW, segH, segT, litWhite, ghost);
-  drawSevenSeg(c, m1, 356, segY, segW, segH, segT, litWhite, ghost);
-
-  // Colon dots
-  c.fillStyle = litWhite;
-  c.fillRect(420, segY + 25, 9, 9);
-  c.fillRect(420, segY + 58, 9, 9);
-
-  drawSevenSeg(c, s0, 444, segY, segW, segH, segT, litWhite, ghost);
-  drawSevenSeg(c, s1, 506, segY, segW, segH, segT, litWhite, ghost);
-
-  // Bottom center transport dot, play triangle, and RPM readout
-  c.fillStyle = state.playing ? teOrange : ghost;
-  c.beginPath();
-  c.arc(312, 150, 12, 0, Math.PI * 2);
-  c.fill();
-
-  c.fillStyle = state.playing ? litWhite : ghost;
-  c.beginPath();
-  c.moveTo(342, 137);
-  c.lineTo(364, 150);
-  c.lineTo(342, 163);
-  c.closePath();
-  c.fill();
-
-  c.font = '700 24px "SF Mono", Menlo, monospace';
-  c.textAlign = "left";
-  c.fillStyle = litWhite;
-  c.fillText("33⅓", 394, 151);
-  c.fillStyle = ghost;
-  c.fillText("45", 468, 151);
-  c.fillStyle = teAmber;
-  c.font = '600 16px "Helvetica Neue", Arial, sans-serif';
-  c.fillText("RPM", 512, 151);
-
-  // --- RIGHT ZONE: 4-quadrant segmented circular platter ring ---
-  const cx = 772;
-  const cy = 96;
-  const rOut = 54;
-  const rIn = 27;
-  const quads: [number, number, string][] = [
-    [-Math.PI * 0.92, -Math.PI * 0.08, teOrange],
-    [Math.PI * 0.08, Math.PI * 0.44, teCyan],
-    [Math.PI * 0.54, Math.PI * 0.92, litWhite],
-  ];
-  quads.forEach(([a0, a1, col]) => {
-    c.beginPath();
-    c.arc(cx, cy, rOut, a0, a1);
-    c.arc(cx, cy, rIn, a1, a0, true);
-    c.closePath();
-    c.fillStyle = state.playing ? col : ghost;
-    c.fill();
+  c.font = 'bold 28px Menlo, monospace';
+  ["L", "R"].forEach((label, i) => {
+    const y = 32 + i * 36;
+    c.fillStyle = white;
+    c.fillText(label, 566, y);
+    const lit = Math.round((state.levels?.[i] ?? 0) * 24);
+    for (let j = 0; j < 24; j++) {
+      c.fillStyle = j >= lit ? dim : j >= 20 ? orange : white;
+      c.fillRect(590 + 17 * j, y - 11, 13, 22);
+    }
   });
-  c.fillStyle = state.playing ? teAmber : ghost;
-  c.beginPath();
-  c.arc(cx, cy, 8, 0, Math.PI * 2);
-  c.fill();
 
-  // Right-edge micro dot-matrix indicator column
-  for (let r = 0; r < 6; r++) {
-    for (let col = 0; col < 2; col++) {
-      c.fillStyle =
-        r < 2 ? teCyan : r < 4 ? litWhite : r === 4 ? teOrange : ghost;
-      c.fillRect(906 + col * 16, 32 + r * 22, 10, 12);
-    }
+  // Match the analyser's logarithmic 30 Hz–18 kHz band edges.
+  const left = 554;
+  const span = 440;
+  const base = 149;
+  c.fillStyle = dim;
+  for (const y of [99, 124, base]) c.fillRect(left, y, span, 2);
+  c.font = 'bold 19px Menlo, monospace';
+  for (const hz of [100, 1000, 10000]) {
+    const tick = left + span * Math.log(hz / 30) / Math.log(600);
+    c.fillStyle = dim;
+    c.fillRect(tick, 91, 2, 65);
+    c.fillStyle = "#97c9e8";
+    c.fillText(hz === 100 ? "100" : hz === 1000 ? "1k" : "10k", tick, 172);
   }
 
+  const wave = state.spectrum;
+  if (wave?.length) {
+    const step = span / wave.length;
+    const height = (i: number) => base - wave[i] * 58;
+    c.beginPath();
+    c.moveTo(left, height(0));
+    for (let i = 0; i < wave.length; i++) {
+      const next = Math.min(i + 1, wave.length - 1);
+      c.quadraticCurveTo(left + (i + 0.5) * step, height(i),
+        left + (i + 1) * step, (height(i) + height(next)) / 2);
+    }
+    c.lineWidth = 5;
+    c.strokeStyle = blue;
+    c.stroke();
+    c.lineTo(left + span, base);
+    c.lineTo(left, base);
+    const fill = c.createLinearGradient(0, 91, 0, base);
+    fill.addColorStop(0, "#50baffaa");
+    fill.addColorStop(1, "#168cff22");
+    c.fillStyle = fill;
+    c.fill();
+  }
   c.restore();
 }

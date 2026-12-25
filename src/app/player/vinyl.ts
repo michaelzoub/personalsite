@@ -1,11 +1,11 @@
 import * as T from "three";
-import { radiusAt, starts } from "./album";
+import { records } from "./album";
 
 export const vinylRadius = 1.545;
 
 // The groove walls scatter light across the groove, along the local radius.
 // Three reads the tangent-space direction from RG and strength from B.
-export function vinylMaterial() {
+export function vinylMaterial({ starts, radiusAt } = records.resort) {
   const size = 512;
   const data = new Uint8Array(size * size * 4);
   for (let y = 0; y < size; y++) {

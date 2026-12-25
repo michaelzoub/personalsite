@@ -665,14 +665,14 @@ export function buildPartGroup(
     disc(charcoal, 0.067, 0.12, -0.067, 0.009, 0.004, 0.0006);
   } else if (partId === "buttons") {
     const xs = [-0.26, 0, 0.26];
-    const symbols = ["previous", "next", "play"];
+    const symbols = ["previous", "play", "next"];
     xs.forEach((x, i) => {
       disc(socket, x, 0.004, 0.08, 0.116, 0.012, 0.002);
       disc(charcoal, x, 0.018, 0.08, 0.108, 0.032, 0.004);
       const map = surface(512, 512, keyPrint(symbols[i]));
       map.anisotropy = 16;
       const mark = add(
-        new T.PlaneGeometry(0.088, 0.088),
+        new T.PlaneGeometry(0.154, 0.154),
         new T.MeshStandardMaterial({
           map,
           transparent: true,
@@ -690,10 +690,12 @@ export function buildPartGroup(
     });
     const screenTex = surface(2048, 384, (c) =>
       screenPrint(c, {
-        playing: true,
-        rpm: "33⅓ RPM",
-        side: "A1",
-        track: "RESORT",
+        track: 4,
+        levels: [0.88, 0.75],
+        spectrum: new Float32Array([
+          .12,.24,.52,.84,.92,.57,.38,.53,.68,.54,.31,.22,.44,.51,.32,.28,
+          .41,.62,.48,.29,.16,.24,.35,.23,.15,.26,.33,.19,.13,.2,.11,.04,
+        ]),
         time: "01:42",
       }),
     );
@@ -794,37 +796,85 @@ export function buildPartGroup(
     );
     print.rotation.x = -Math.PI / 2;
 
-    // Bottom-left Teenage Engineering-style OUTPUT & POWER front-edge jacks and horizontal labels.
+    // Bottom-left Teenage Engineering-style OUTPUT & POWER front-edge jacks
+    // with flush-to-edge physically embossed wrap-around label blocks and orange jack collars.
     const portHoleMat = physical({ color: 0x050507, roughness: 0.9, metalness: 0 });
     const frontPorts: { x: number; label: string; bg: string; fg: string; powerPin?: boolean }[] = [
       { x: -1.82, label: "OUTPUT", bg: "#e4e3df", fg: "#1e1e21" },
       { x: -1.36, label: "POWER", bg: "#ff4f00", fg: "#fffdfa", powerPin: true },
     ];
+    const tabW = 0.35;
+    const tabD = 0.139;
+    const tabRaise = 0.015;
+    const tabFrontZ = 1.964; // flush over chassis front edge (z = 1.960), slightly proud to wrap down the side
+    const tabBottomY = -0.093; // wraps down the front vertical side of the chassis (-0.095..0.095)
+    const tabTopY = 0.095 + tabRaise;
+    const tabTopH = tabTopY - 0.078;
+    const tabTopCenterY = (tabTopY + 0.078) / 2;
+    const tabZ = tabFrontZ - tabD / 2;
+    const tabSideD = 0.022;
+    const tabSideH = tabTopY - tabBottomY;
+    const tabSideY = (tabTopY + tabBottomY) / 2;
+    const tabSideZ = tabFrontZ - tabSideD / 2;
+    const tabAoMap = surface(128, 128, (c) => {
+      c.filter = "blur(9px)";
+      c.fillStyle = "#0a0a0c";
+      c.fillRect(14, 14, 100, 100);
+    });
     for (const p of frontPorts) {
-      const collar = disc(chrome, p.x, 0, 1.961, 0.048, 0.016, 0.002);
+      const collar = disc(orange, p.x, 0, tabFrontZ + 0.004, 0.054, 0.018, 0.003);
       collar.rotation.x = Math.PI / 2;
-      const bore = disc(portHoleMat, p.x, 0, 1.967, 0.03, 0.012, 0.001);
+      const bore = disc(portHoleMat, p.x, 0, tabFrontZ + 0.011, 0.032, 0.012, 0.001);
       bore.rotation.x = Math.PI / 2;
       if (p.powerPin) {
-        const pin = disc(chrome, p.x, 0, 1.966, 0.01, 0.014, 0.001);
+        const pin = disc(chrome, p.x, 0, tabFrontZ + 0.01, 0.01, 0.014, 0.001);
         pin.rotation.x = Math.PI / 2;
       }
-      const tabTex = surface(512, 180, portLabelPrint(p.label, p.bg, p.fg));
-      const tab = add(
-        new T.PlaneGeometry(0.35, 0.12),
+      const tabShadow = add(
+        new T.PlaneGeometry(tabW + 0.036, tabD - 0.008),
+        new T.MeshBasicMaterial({
+          map: tabAoMap,
+          transparent: true,
+          opacity: 0.34,
+          depthWrite: false,
+        }),
+        p.x,
+        0.0956,
+        tabZ - 0.016,
+      );
+      tabShadow.rotation.x = -Math.PI / 2;
+      tabShadow.castShadow = false;
+      const tabMat = physical({
+        color: p.bg,
+        metalness: 0.04,
+        roughness: 0.44,
+        ior: 1.5,
+        normalMap: micro.polymerNormal,
+        normalScale: new T.Vector2(0.025, 0.025),
+        roughnessMap: micro.polymerRough,
+        clearcoat: 0.06,
+        clearcoatRoughness: 0.34,
+      });
+      box(tabMat, p.x, tabTopCenterY, tabZ, tabW, tabTopH, tabD, 0.004);
+      box(tabMat, p.x, tabSideY, tabSideZ, tabW, tabSideH, tabSideD, 0.004);
+      const tabTex = surface(512, 198, portLabelPrint(p.label, null, p.fg));
+      const tabPrint = add(
+        new T.PlaneGeometry(tabW - 0.008, tabD - 0.008),
         new T.MeshStandardMaterial({
           map: tabTex,
-          roughness: 0.45,
-          metalness: 0.05,
+          transparent: true,
+          depthWrite: false,
+          roughness: 0.42,
+          metalness: 0.04,
           polygonOffset: true,
           polygonOffsetFactor: -1,
         }),
         p.x,
-        0.097,
-        1.855,
+        tabTopY + 0.0004,
+        tabZ,
       );
-      tab.rotation.x = -Math.PI / 2;
-      tab.castShadow = false;
+      tabPrint.rotation.x = -Math.PI / 2;
+      tabPrint.castShadow = false;
     }
     // Matte light-grey plug seated in the POWER jack with curving cable.
     const plugMat = physical({
@@ -834,9 +884,9 @@ export function buildPartGroup(
       normalMap: micro.polymerNormal,
       normalScale: new T.Vector2(0.025, 0.025),
     });
-    const plugBody = disc(plugMat, -1.36, 0, 2.04, 0.042, 0.15, 0.004);
+    const plugBody = disc(plugMat, -1.36, 0, 2.046, 0.04, 0.15, 0.004);
     plugBody.rotation.x = Math.PI / 2;
-    const plugBoot = disc(plugMat, -1.36, 0, 2.14, 0.028, 0.068, 0.003);
+    const plugBoot = disc(plugMat, -1.36, 0, 2.146, 0.028, 0.068, 0.003);
     plugBoot.rotation.x = Math.PI / 2;
     const powerCord = new T.CatmullRomCurve3([
       new T.Vector3(-1.36, 0, 2.165),

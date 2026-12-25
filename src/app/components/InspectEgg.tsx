@@ -1,13 +1,14 @@
 'use client'
 
 import gsap from 'gsap'
-import { usePathname } from 'next/navigation'
+import { usePathname, useRouter } from 'next/navigation'
 import { Fragment, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
 import { createPortal } from 'react-dom'
 import { LuCornerDownLeft, LuX } from 'react-icons/lu'
 import { palette } from '../data/palette'
 import { pixelPaths } from './pixels'
 import { BrandStripes } from './BrandMark'
+import { trackUrlAt } from '../player/album'
 
 // Easter egg: dwell in the top-right corner (tap or press it on touch) and a
 // care package shoots to the center, unfolds into a dialog, and "Start" turns the page into its box model
@@ -92,13 +93,18 @@ function PackageGlyph() {
 }
 
 export function InspectEgg() {
+  const pathname = usePathname()
+  const router = useRouter()
   const [mounted, setMounted] = useState(false)
   const [stage, setStage] = useState<Stage>('idle')
   const [trail, setTrail] = useState(false)
+  const [veil, setVeil] = useState(false)
+  const veilRef = useRef<HTMLDivElement>(null)
   const dwell = useRef<number>()
   const audio = useRef<HTMLAudioElement | null>(null)
   const fade = useRef<gsap.core.Tween | null>(null)
   const stopTimer = useRef<number>()
+  const onPlayerRoute = Boolean(pathname?.startsWith('/player'))
 
   useEffect(() => {
     setMounted(true)
@@ -110,14 +116,59 @@ export function InspectEgg() {
     }
   }, [])
 
-  // Preload the track as soon as the dialog opens so clicking Start plays immediately without decode stutter.
+  // Preload tracks & prefetch /player as soon as the dialog opens for zero-delay transition.
   useEffect(() => {
-    if (stage !== 'dialog' || audio.current) return
+    if (stage !== 'dialog') return
+    router.prefetch('/player')
+    const playerPreload = new Audio(trackUrlAt(19 * 60 + 45))
+    playerPreload.preload = 'auto'
+    if (audio.current) return
     const track = new Audio(TRACK.src)
     track.preload = 'auto'
     track.loop = true
     audio.current = track
-  }, [stage])
+  }, [stage, router])
+
+  // Instant navigation from Easter Egg -> /player with zero dead delay
+  const enterPlayer = () => {
+    try {
+      window.sessionStorage.setItem('player-egg-intro', '1')
+    } catch {
+      // Ignore storage errors
+    }
+    setStage('idle')
+    router.push('/player')
+    if (!reducedMotion()) {
+      setVeil(true)
+    }
+  }
+
+  useEffect(() => {
+    if (!veil) return
+    const el = veilRef.current
+    if (!el) return
+    let settled = false
+    const dissolve = () => {
+      if (settled) return
+      settled = true
+      window.clearTimeout(fallbackTimer)
+      window.removeEventListener('player-ready', dissolve)
+      gsap.to(el, {
+        opacity: 0,
+        duration: 0.2,
+        ease: 'power2.out',
+        onComplete: () => setVeil(false),
+      })
+    }
+    gsap.set(el, { opacity: 1 })
+    window.addEventListener('player-ready', dissolve)
+    const fallbackTimer = window.setTimeout(dissolve, 600)
+    return () => {
+      window.clearTimeout(fallbackTimer)
+      window.removeEventListener('player-ready', dissolve)
+      gsap.killTweensOf(el)
+    }
+  }, [veil])
 
   useEffect(() => {
     const root = document.documentElement
@@ -233,7 +284,7 @@ export function InspectEgg() {
 
   return createPortal(
     <>
-      {stage === 'idle' && (
+      {!onPlayerRoute && stage === 'idle' && (
         <div
           className="egg-zone"
           data-egg
@@ -242,13 +293,28 @@ export function InspectEgg() {
           onPointerLeave={() => window.clearTimeout(dwell.current)}
         />
       )}
-      {stage === 'idle' && <PullEgg onTrigger={launch} />}
+      {!onPlayerRoute && stage === 'idle' && <PullEgg onTrigger={launch} />}
       {trail && <Flight onLand={() => setStage('dialog')} onDone={() => setTrail(false)} />}
       {stage === 'dialog' && <CarePackage onStart={play} onClosed={(destination) => {
-        if (destination === 'player') window.location.assign('/player')
+        if (destination === 'player') enterPlayer()
         else setStage(destination ?? 'idle')
       }} />}
       {stage === 'inspect' && <Blueprint audio={audio.current} onExit={() => { stop(); setStage('idle') }} />}
+      {veil && (
+        <div
+          ref={veilRef}
+          data-egg
+          aria-hidden="true"
+          style={{
+            position: 'fixed',
+            inset: 0,
+            background: '#090808',
+            zIndex: 2147483647,
+            pointerEvents: 'none',
+            opacity: 0,
+          }}
+        />
+      )}
     </>,
     document.body,
   )
@@ -820,6 +886,8 @@ function CarePackage({ onStart, onClosed }: { onStart: () => void; onClosed: (de
     closing.current = true
     if (destination === 'inspect') callbacks.current.onStart()
     intro.current?.kill()
+    // Navigate to /player immediately on click with zero close delay so spin & audio start right away.
+    if (destination === 'player') return callbacks.current.onClosed('player')
     const shell = shellRef.current
     const backdrop = backdropRef.current
     if (!shell || !backdrop) return callbacks.current.onClosed(destination)
