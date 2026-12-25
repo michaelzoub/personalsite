@@ -1,7 +1,14 @@
 "use client";
-import { useEffect, useState, useRef } from "react";
+import { useCallback, useEffect, useState, useRef } from "react";
 import { createPlayer, type PlayerFrame } from "../player/scene";
+import {
+  STYLE_PRESETS,
+  createStyleController,
+  type StyleId,
+  type StyleParams,
+} from "./styles";
 import WoodDial from "./WoodDial";
+import StyleDial from "./StyleDial";
 import styles from "./lab.module.css";
 
 const modes = [
@@ -27,6 +34,16 @@ export default function Lab({ covers }: { covers: string[] }) {
   const [split, setSplit] = useState(0);
   const [ready, setReady] = useState(false);
   const [mode, setMode] = useState(0);
+  const [style, setStyle] = useState<StyleId>("alien");
+  const styleController = useRef<ReturnType<typeof createStyleController> | null>(
+    null,
+  );
+  const applyStyle = useCallback(
+    (id: StyleId, overrides?: Partial<StyleParams>) => {
+      styleController.current?.apply(id, overrides);
+    },
+    [],
+  );
   const [view, setView] = useState(0);
   const [status, setStatus] = useState("");
   const [interacting, setInteracting] = useState(false);
@@ -38,6 +55,18 @@ export default function Lab({ covers }: { covers: string[] }) {
       ),
     [covers],
   );
+  useEffect(() => {
+    if (!frame) return;
+    const ctrl = createStyleController(frame);
+    styleController.current = ctrl;
+    return () => {
+      ctrl.dispose();
+      styleController.current = null;
+    };
+  }, [frame?.scene]);
+  useEffect(() => {
+    styleController.current?.apply(style);
+  }, [style, frame?.scene]);
   // Pose changes mutate the existing camera. Keep the tracer and BVH alive.
   const revision =
     mode === 2 ? frame?.width + "x" + frame?.height : snapshot?.id;
@@ -112,6 +141,21 @@ export default function Lab({ covers }: { covers: string[] }) {
             </button>
           ))}
         </div>
+        <div role="group" aria-label="Art direction">
+          {STYLE_PRESETS.map((preset) => (
+            <button
+              disabled={!frame}
+              key={preset.id}
+              aria-pressed={style === preset.id}
+              onClick={() => {
+                setStyle(preset.id);
+                if (mode !== 0) setMode(0);
+              }}
+            >
+              {preset.name}
+            </button>
+          ))}
+        </div>
         <div role="group" aria-label="Camera">
           {views.map((name, i) => (
             <button
@@ -176,13 +220,15 @@ export default function Lab({ covers }: { covers: string[] }) {
         )}
       </section>
       <WoodDial wood={frame?.wood} redraw={frame?.redraw} />
+      <StyleDial style={style} onApply={applyStyle} />
       <footer>
         <span role="status">
           {!frame
             ? "Loading scene…"
             : mode
               ? status
-              : "WebGL 2 · MSAA · variance shadows"}
+              : (STYLE_PRESETS.find((p) => p.id === style)?.subtitle ??
+                "WebGL 2 · MSAA · variance shadows")}
         </span>
         <label style={{ visibility: mode && ready ? "visible" : "hidden" }}>
           WebGL split

@@ -29,12 +29,22 @@ function surface(
 export type PlayerFrame = {
   scene: T.Scene;
   camera: T.PerspectiveCamera;
+  renderer: T.WebGLRenderer;
   studio: T.Scene;
   width: number;
   height: number;
   view: (stop: 0 | 1 | 2) => void;
   wood?: T.MeshStandardMaterial;
   redraw?: () => void;
+  setRenderOverride?: (
+    fn:
+      | ((
+          renderer: T.WebGLRenderer,
+          scene: T.Scene,
+          camera: T.PerspectiveCamera,
+        ) => void)
+      | null,
+  ) => void;
 };
 
 export function createPlayer(
@@ -658,16 +668,25 @@ export function createPlayer(
 
   let disposed = false;
   let pendingDraw = 0;
+  let renderOverride:
+    | ((
+        renderer: T.WebGLRenderer,
+        scene: T.Scene,
+        camera: T.PerspectiveCamera,
+      ) => void)
+    | null = null;
   // The camera, transport and pointer can all invalidate the same frame.
   function draw() {
     if (disposed || pendingDraw) return;
     pendingDraw = requestAnimationFrame(() => {
       pendingDraw = 0;
-      renderer.render(scene, camera);
+      if (renderOverride) renderOverride(renderer, scene, camera);
+      else renderer.render(scene, camera);
       if (lab && loaded)
         lab({
           scene,
           camera,
+          renderer,
           studio,
           width: canvas.width,
           height: canvas.height,
@@ -677,6 +696,10 @@ export function createPlayer(
           },
           wood,
           redraw: draw,
+          setRenderOverride(fn) {
+            renderOverride = fn;
+            draw();
+          },
         });
     });
   }

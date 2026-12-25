@@ -1,15 +1,30 @@
 "use client";
 import { useEffect, useRef } from "react";
 import { createPlayer } from "./scene";
+import { createStyleController } from "../player-lab/styles";
 import styles from "./player.module.css";
 
 export default function Player({ covers }: { covers: string[] }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const audio = useRef<HTMLAudioElement>(null);
-  useEffect(
-    () => createPlayer(canvas.current!, covers, audio.current!),
-    [covers],
-  );
+  useEffect(() => {
+    let styleCtrl: ReturnType<typeof createStyleController> | null = null;
+    const disposePlayer = createPlayer(
+      canvas.current!,
+      covers,
+      audio.current!,
+      (frame) => {
+        if (!styleCtrl) {
+          styleCtrl = createStyleController(frame);
+          styleCtrl.apply("alien");
+        }
+      },
+    );
+    return () => {
+      styleCtrl?.dispose();
+      disposePlayer();
+    };
+  }, [covers]);
   return (
     <main className={styles.room}>
       <canvas
