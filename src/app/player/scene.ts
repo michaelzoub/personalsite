@@ -9,7 +9,7 @@ import {
   knobScalePrint,
 } from "./printing";
 import { RectAreaLightUniformsLib } from "three/examples/jsm/lights/RectAreaLightUniformsLib.js";
-import { createAlbum, mediaRoot, radiusAt, records } from "./album";
+import { createAlbum, radiusAt, records, supportsAudioMeters } from "./album";
 import {
   buildFirstPersonRig,
   type HandPoseId,
@@ -1390,8 +1390,7 @@ export function createPlayer(
   screenCanvas.height = 192;
   const screenCtx = screenCanvas.getContext("2d")!;
   // Cross-origin Web Audio needs CORS. Keep native playback on plain media hosts.
-  const sameOrigin = new URL(mediaRoot, document.baseURI).origin === location.origin;
-  const useMeters = sameOrigin || process.env.NEXT_PUBLIC_PLAYER_MEDIA_CORS === "true";
+  const useMeters = supportsAudioMeters();
   if (useMeters) audio.crossOrigin = "anonymous";
   else audio.removeAttribute("crossorigin");
   const meters = useMeters ? attachMeters(audio) : undefined;

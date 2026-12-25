@@ -8,7 +8,7 @@ import { LuCornerDownLeft, LuX } from 'react-icons/lu'
 import { palette } from '../data/palette'
 import { pixelPaths } from './pixels'
 import { BrandStripes } from './BrandMark'
-import { trackUrlAt } from '../player/album'
+import { supportsAudioMeters, trackUrlAt } from '../player/album'
 
 // Easter egg: dwell in the top-right corner (tap or press it on touch) and a
 // care package shoots to the center, unfolds into a dialog, and "Start" turns the page into its box model
@@ -120,7 +120,11 @@ export function InspectEgg() {
   useEffect(() => {
     if (stage !== 'dialog') return
     router.prefetch('/player')
-    const playerPreload = new Audio(trackUrlAt(19 * 60 + 45))
+    const playerPreload = new Audio()
+    if (supportsAudioMeters()) {
+      playerPreload.crossOrigin = 'anonymous'
+    }
+    playerPreload.src = trackUrlAt(19 * 60 + 45)
     playerPreload.preload = 'auto'
     if (audio.current) return
     const track = new Audio(TRACK.src)

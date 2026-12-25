@@ -7,6 +7,14 @@ export const mediaRoot = (
     ? "https://pub-ce94f9ca6db9475cbe4c383be3c6c258.r2.dev"
     : "/player-audio")
 ).replace(/\/$/, "");
+export function supportsAudioMeters() {
+  const sameOrigin = new URL(mediaRoot, document.baseURI).origin === location.origin;
+  const productionSite = ["https://www.zoubkoff.xyz", "https://zoubkoff.xyz"].includes(location.origin);
+  const cors = process.env.NEXT_PUBLIC_PLAYER_MEDIA_CORS;
+  return sameOrigin || cors === "true" ||
+    (cors === undefined && productionSite && !process.env.NEXT_PUBLIC_PLAYER_MEDIA_URL);
+}
+
 const root = mediaRoot;
 export const trackUrlAt = (seconds: number) => {
   const idx = Math.max(0, starts.findLastIndex((start) => start <= seconds));
@@ -59,8 +67,6 @@ export function createAlbum(
   let resume = false;
   let wantPlaying = Boolean(options?.autoplay);
   let blockedAutoplay = false;
-  let blockedStartedAt = 0;
-  let blockedBaseOffset = initialOffset;
   let pendingSeek: number | null = initialOffset > 0 ? initialOffset : null;
 
   function applyPendingSeek() {
@@ -77,22 +83,20 @@ export function createAlbum(
 
   function unlockOnGesture() {
     if (!blockedAutoplay || !wantPlaying) return;
-    const elapsed = (performance.now() - blockedStartedAt) / 1000;
-    const trackDur = tracks[index]?.duration ?? 270;
-    const targetOffset = Math.min(trackDur - 0.5, blockedBaseOffset + elapsed);
     blockedAutoplay = false;
     removeGestureListeners();
-    cue(index, targetOffset);
+    play();
   }
 
+  // Let transport controls handle the gesture first, so Play cannot toggle twice.
   function addGestureListeners() {
-    window.addEventListener("pointerdown", unlockOnGesture, { capture: true, passive: true });
-    window.addEventListener("keydown", unlockOnGesture, { capture: true });
+    window.addEventListener("click", unlockOnGesture);
+    window.addEventListener("keydown", unlockOnGesture);
   }
 
   function removeGestureListeners() {
-    window.removeEventListener("pointerdown", unlockOnGesture, true);
-    window.removeEventListener("keydown", unlockOnGesture, true);
+    window.removeEventListener("click", unlockOnGesture);
+    window.removeEventListener("keydown", unlockOnGesture);
   }
 
   function play() {
@@ -108,10 +112,7 @@ export function createAlbum(
       })
       .catch((error) => {
         if (error.name === "NotAllowedError" && wantPlaying) {
-          // Preserve playing state visually and unlock real audio on the first user gesture.
           blockedAutoplay = true;
-          blockedStartedAt = performance.now();
-          blockedBaseOffset = audio.currentTime || initialOffset;
           addGestureListeners();
           update();
           return;
@@ -150,11 +151,7 @@ export function createAlbum(
     if (delta) {
       cue((index + delta + tracks.length) % tracks.length);
     } else if (blockedAutoplay) {
-      blockedAutoplay = false;
-      wantPlaying = false;
-      removeGestureListeners();
-      audio.pause();
-      update();
+      unlockOnGesture();
     } else if (!audio.paused) {
       wantPlaying = false;
       audio.pause();
@@ -194,20 +191,10 @@ export function createAlbum(
       cue(initialIndex, initialOffset);
     },
     get playing() {
-      return (
-        (!audio.paused && !audio.ended && !audio.error) ||
-        (blockedAutoplay && wantPlaying)
-      );
+      return !audio.paused && !audio.ended && !audio.error;
     },
     get time() {
       if (preview !== null) return preview;
-      if (blockedAutoplay && wantPlaying) {
-        const elapsed = (performance.now() - blockedStartedAt) / 1000;
-        return Math.min(
-          duration - 0.5,
-          starts[index] + blockedBaseOffset + elapsed,
-        );
-      }
       const offset =
         pendingSeek !== null && audio.currentTime === 0
           ? pendingSeek
@@ -240,6 +227,7 @@ export function createAlbum(
       cue(next, seconds - starts[next]);
     },
     dispose() {
+      wantPlaying = false;
       removeGestureListeners();
       events.forEach((event) => audio.removeEventListener(event, update));
       audio.removeEventListener("loadedmetadata", applyPendingSeek);

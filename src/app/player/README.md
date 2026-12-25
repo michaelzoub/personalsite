@@ -22,3 +22,5 @@ The cabinet and floor use Poly Haven CC0 diffuse, OpenGL normal and roughness ma
 Click the deck to look down and the sleeve to read it. Click the exposed rear sleeve or press Enter in sleeve view to change records. Click the front sleeve to return. Drag the volume knob up or down. Drag the stylus or vinyl toward the center to seek forward across the album. With the canvas focused, use Enter for the deck, S for the sleeve, Escape to step back, Space to play or pause, and the left and right arrows to skip.
 
 Same-origin audio enables live meters automatically. For external audio, enable CORS on the media host for the site origin, then set `NEXT_PUBLIC_PLAYER_MEDIA_CORS=true` before building to enable meters. Otherwise the player uses native audio playback.
+
+The default R2 bucket allows the www and apex production origins, so both enable meters automatically. Set NEXT_PUBLIC_PLAYER_MEDIA_CORS=false to disable cross-origin meters.
