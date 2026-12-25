@@ -34,6 +34,7 @@ function emptyReviews(): ReviewMap {
     dustcover: { rating: null, notes: "" },
     sleeve: { rating: null, notes: "" },
     lamp: { rating: null, notes: "" },
+    "test-arm": { rating: null, notes: "" },
   };
 }
 
@@ -180,12 +181,15 @@ export default function Inspector({ covers }: { covers: string[] }) {
     resize();
 
     let raf = 0;
-    const tick = () => {
+    const tick = (now: number) => {
       raf = requestAnimationFrame(tick);
+      if (typeof partGroup.userData.update === "function") {
+        partGroup.userData.update(now / 1000);
+      }
       controls.update();
       renderer.render(scene, camera);
     };
-    tick();
+    raf = requestAnimationFrame(tick);
 
     return () => {
       cancelAnimationFrame(raf);

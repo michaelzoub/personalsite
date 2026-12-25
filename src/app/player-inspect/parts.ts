@@ -2,6 +2,7 @@ import * as T from "three";
 import { RoundedBoxGeometry } from "three/examples/jsm/geometries/RoundedBoxGeometry.js";
 import { createMicroSurfaces, MicroSurfacePack } from "../player/materials";
 import { vinylMaterial, vinylRadius } from "../player/vinyl";
+import { buildTestArm } from "../player/testArm";
 import {
   keyPrint,
   screenPrint,
@@ -20,7 +21,8 @@ export type PartId =
   | "cabinet"
   | "dustcover"
   | "sleeve"
-  | "lamp";
+  | "lamp"
+  | "test-arm";
 
 export type PartSpec = {
   id: PartId;
@@ -167,6 +169,19 @@ export const PART_SPECS: PartSpec[] = [
     materials: [
       "Pleated Paper Shade (emissive gradient procedural canvas)",
       "Cloth-Bound Book Covers (matte dyed linen, roughness 0.52)",
+    ],
+  },
+  {
+    id: "test-arm",
+    name: "First-Person Viewmodel Rig",
+    category: "Prototype / Rig",
+    description:
+      "CS2-inspired first-person upper-body and right-arm rig with rounded minimal geometry, 2-bone analytic IK, articulated 3-phalanx fingers, and holographic wireframe shader.",
+    cameraPos: [0.65, 0.25, 0.72],
+    target: [0.18, -0.22, -0.35],
+    materials: [
+      "Hologram Shader (Fresnel rim glow, 3D object-space gridlines, animated scanlines)",
+      "Wireframe Contour Overlay (cyan edge lines)",
     ],
   },
 ];
@@ -1121,6 +1136,27 @@ export function buildPartGroup(
       group.add(book);
       stackHeight += height;
     }
+  } else if (partId === "test-arm") {
+    const rig = buildTestArm();
+    const idleTarget = new T.Vector3(
+      rig.config.offsetX,
+      rig.config.offsetY,
+      rig.config.offsetZ,
+    );
+    rig.setPose("idle");
+    group.add(rig.group);
+    group.userData.update = (t: number) => {
+      rig.solveViewmodel(
+        {
+          position: idleTarget,
+          press: 0,
+          pinch: 0,
+          interactionWeight: 0,
+        },
+        t,
+        0.016,
+      );
+    };
   }
 
   return group;

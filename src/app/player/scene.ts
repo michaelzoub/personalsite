@@ -8,6 +8,11 @@ import {
 } from "./printing";
 import { RectAreaLightUniformsLib } from "three/examples/jsm/lights/RectAreaLightUniformsLib.js";
 import { createAlbum, radiusAt, timeAt } from "./album";
+import {
+  buildFirstPersonRig,
+  type HandPoseId,
+  type HandPoseWeights,
+} from "./testArm";
 import * as T from "three";
 import { RoundedBoxGeometry } from "three/examples/jsm/geometries/RoundedBoxGeometry.js";
 
@@ -45,6 +50,7 @@ export type PlayerFrame = {
         ) => void)
       | null,
   ) => void;
+  setViewmodelFov?: (fov: number) => void;
 };
 
 export function createPlayer(
@@ -680,8 +686,6 @@ export function createPlayer(
     if (disposed || pendingDraw) return;
     pendingDraw = requestAnimationFrame(() => {
       pendingDraw = 0;
-      if (renderOverride) renderOverride(renderer, scene, camera);
-      else renderer.render(scene, camera);
       if (lab && loaded)
         lab({
           scene,
@@ -700,7 +704,13 @@ export function createPlayer(
             renderOverride = fn;
             draw();
           },
+          setViewmodelFov() {
+            // Unified world-space first-person rig renders directly in main camera space.
+            scheduleArmTick();
+          },
         });
+      if (renderOverride) renderOverride(renderer, scene, camera);
+      else renderer.render(scene, camera);
     });
   }
   let loaded = false;
@@ -1134,6 +1144,10 @@ export function createPlayer(
     shell(black, x, 2.395, -0.082, 0.02, 0.003, 0.004, 0.001);
   }
   disc(chrome, stylus.x, 2.247, stylus.z, 0.008, 0.022);
+  const [gripX, gripZ] = shellPoint(0.185, -0.11);
+  const headshellGrip = new T.Object3D();
+  headshellGrip.position.set(gripX, 2.415, gripZ);
+  scene.add(headshellGrip);
   const armParts = scene.children.slice(armStart);
   const pivot = new T.Group();
   pivot.position.set(3.3, 2.36, -1.08);
@@ -1241,11 +1255,12 @@ export function createPlayer(
     metalness: 0.15,
     roughness: 0.6,
   });
+  const buttonCaps: T.Mesh[] = [];
   buttons.forEach((x) => {
     contact(x - 0.005, buttonZ + 0.02, 0.29, 0.38);
     // Circular recessed bezel + dark anodized button disc.
     disc(socket, x, 2.004, buttonZ, 0.116, 0.012, 0.002);
-    disc(charcoal, x, 2.018, buttonZ, 0.108, 0.032, 0.004);
+    buttonCaps.push(disc(charcoal, x, 2.018, buttonZ, 0.108, 0.032, 0.004));
   });
   // Recessed high-DPI OLED status strip above the transport keys.
   const screenCanvas = document.createElement("canvas");
@@ -1339,10 +1354,511 @@ export function createPlayer(
   );
   print.rotation.x = -Math.PI / 2;
   print.castShadow = false;
-  glyph("previous", buttons[0]);
-  glyph("next", buttons[1]);
-  glyph("play", buttons[2]);
+  const buttonGlyphs = [
+    glyph("previous", buttons[0]),
+    glyph("next", buttons[1]),
+    glyph("play", buttons[2]),
+  ];
   for (const part of scene.children.slice(deckStart)) part.position.y += 2.45;
+
+  // Unified world-space first-person humanoid rig (single continuous skeleton, real 3D depth occlusion,
+  // world-space analytic 2-bone IK + object-specific grip poses & contact anchors).
+  const playerRig = buildFirstPersonRig(() => {
+    scheduleArmTick();
+    draw();
+  });
+  scene.add(playerRig.group);
+  let currentCamPitch = 0.79;
+  let currentSleeveZoom = 0;
+
+  const buttonCapBaseY = buttonCaps[0].position.y;
+  const buttonGlyphBaseY = buttonGlyphs[0].position.y;
+  const buttonCapTopY = buttonCapBaseY + 0.016; // 4.484 exact cap top surface
+  const knobGripY = 4.564; // Upper machined wall of the 4.45..4.568 volume cylinder (plinth-clear at all angles)
+  const vinylTopY = 4.675; // Exact vinyl playing surface
+
+  const gripWorld = new T.Vector3();
+  const targetAnchor = new T.Vector3();
+  const curAnchor = new T.Vector3();
+  const velAnchor = new T.Vector3();
+  const targetHandQuat = new T.Quaternion();
+  const curHandQuat = new T.Quaternion();
+  const dirFwd = new T.Vector3();
+  const dirPalm = new T.Vector3();
+  const shoulderRef = new T.Vector3();
+  const vinylContactTarget = new T.Vector3(2.15, vinylTopY, 0.55);
+  const lastReleaseAnchor = new T.Vector3();
+
+  let armInitialized = false;
+  let armPressIdx = -1;
+  let armPressStart = 0;
+  let cueingTonearm = false;
+  let tonearmReleaseUntil = 0;
+  let vinylReleaseUntil = 0;
+  let knobReleaseUntil = 0;
+  let knobGripBaseVol = 0.8;
+  let knobSmoothYaw = 0;
+
+  // Critically-damped spring states for smooth acceleration, deceleration & pose transitions
+  let posePress = 0, posePressVel = 0;
+  let poseKnob = 0, poseKnobVel = 0;
+  let poseTonearm = 0, poseTonearmVel = 0;
+  let poseRecord = 0, poseRecordVel = 0;
+  let poseContact = 0;
+  let poseGripOpen = 0;
+  let armInteractWeight = 0, armInteractVel = 0;
+  let activeAnchorMode: HandPoseId = "idle";
+  let armFrame = 0;
+  let armLast = 0;
+  let pointerLookX = 0;
+  let pointerLookY = 0;
+
+  function smoothDampScalar(
+    current: number,
+    targetVal: number,
+    velocity: number,
+    smoothTime: number,
+    dt: number,
+  ): [number, number] {
+    const st = Math.max(0.0001, smoothTime);
+    const omega = 2 / st;
+    const x = omega * dt;
+    const exp = 1 / (1 + x + 0.48 * x * x + 0.235 * x * x * x);
+    const change = current - targetVal;
+    const temp = (velocity + omega * change) * dt;
+    const nextVel = (velocity - omega * temp) * exp;
+    const nextVal = targetVal + (change + temp) * exp;
+    return [nextVal, nextVel];
+  }
+
+  function smoothDampVec3(
+    cur: T.Vector3,
+    tgt: T.Vector3,
+    vel: T.Vector3,
+    smoothTime: number,
+    dt: number,
+  ) {
+    let v: number;
+    [cur.x, v] = smoothDampScalar(cur.x, tgt.x, vel.x, smoothTime, dt);
+    vel.x = v;
+    [cur.y, v] = smoothDampScalar(cur.y, tgt.y, vel.y, smoothTime, dt);
+    vel.y = v;
+    [cur.z, v] = smoothDampScalar(cur.z, tgt.z, vel.z, smoothTime, dt);
+    vel.z = v;
+  }
+
+  function clampVinylContact(pt: T.Vector3) {
+    // Keep fingertips cleanly on the grooved vinyl surface (outside center label/spindle, inside outer rim)
+    const rx = pt.x - 1.22;
+    const rz = pt.z;
+    let r = Math.hypot(rx, rz);
+    if (r < 0.001) {
+      pt.set(2.15, vinylTopY, 0.45);
+    } else {
+      const clampedR = T.MathUtils.clamp(r, 0.58, 1.46);
+      pt.set(1.22 + (rx / r) * clampedR, vinylTopY, (rz / r) * clampedR);
+    }
+    // Maintain safe horizontal clearance from the headshell/cartridge so fingers never clip tonearm hardware
+    pivot.updateMatrixWorld(true);
+    headshellGrip.getWorldPosition(gripWorld);
+    const hx = pt.x - (gripWorld.x - 0.14);
+    const hz = pt.z - gripWorld.z;
+    const hDist = Math.hypot(hx, hz);
+    const minClear = 0.44;
+    if (hDist < minClear && hDist > 0.0001) {
+      pt.x = gripWorld.x - 0.14 + (hx / hDist) * minClear;
+      pt.z = gripWorld.z + (hz / hDist) * minClear;
+    }
+    pt.y = vinylTopY;
+  }
+
+  function triggerButtonPress(idx: number) {
+    if (idx < 0 || idx > 2) return;
+    armPressIdx = idx;
+    armPressStart = performance.now();
+    cueingTonearm = false;
+    scheduleArmTick();
+  }
+
+  function updateTestArm(now: number): boolean {
+    const dt = armLast ? Math.min(0.045, (now - armLast) / 1000) : 0.016;
+    armLast = now;
+
+    // Reset button cap heights before computing live fingertip contact depression.
+    for (let i = 0; i < buttonCaps.length; i++) {
+      buttonCaps[i].position.y = buttonCapBaseY;
+      buttonGlyphs[i].position.y = buttonGlyphBaseY;
+    }
+
+    let wantPress = 0;
+    let wantKnob = 0;
+    let wantTonearm = 0;
+    let wantRecord = 0;
+    let wantContact = 0;
+    let wantGripOpen = 0;
+    let pressingNow = false;
+    let smoothTime = 0.11;
+    let nextAnchorMode: HandPoseId = "idle";
+
+    // 1. BUTTON PRESS — 4-phase ballistic choreography:
+    //    Approach over button (0..160ms) -> Vertical downstroke & contact (160..270ms)
+    //    -> Tactile bottom hold (270..380ms) -> Straight vertical release (380..580ms)
+    if (armPressIdx >= 0) {
+      const elapsed = now - armPressStart;
+      const duration = 580;
+      if (elapsed < duration) {
+        pressingNow = true;
+        wantPress = 1;
+        nextAnchorMode = "press";
+        const bx = buttons[armPressIdx];
+        const hoverY = buttonCapTopY + 0.22;
+        const pressedY = buttonCapTopY - 0.015;
+
+        if (elapsed < 160) {
+          // Phase 1: Arc cleanly over the target button cap
+          const p = T.MathUtils.smoothstep(elapsed, 0, 160);
+          targetAnchor.set(
+            bx,
+            T.MathUtils.lerp(hoverY + 0.07, hoverY, p),
+            buttonZ + (1 - p) * 0.04,
+          );
+          smoothTime = 0.048;
+        } else if (elapsed < 270) {
+          // Phase 2: Crisp vertical downstroke onto cap top and through travel
+          const p = T.MathUtils.smoothstep(elapsed, 160, 270);
+          targetAnchor.set(bx, T.MathUtils.lerp(hoverY, pressedY, p), buttonZ);
+          wantContact = T.MathUtils.smoothstep(p, 0.72, 1.0);
+          smoothTime = 0.028;
+        } else if (elapsed < 380) {
+          // Phase 3: Tactile hold at bottom of button travel
+          targetAnchor.set(bx, pressedY, buttonZ);
+          wantContact = 1;
+          smoothTime = 0.022;
+        } else {
+          // Phase 4: Clean vertical lift off button cap before returning to idle
+          const p = T.MathUtils.smoothstep(elapsed, 380, duration);
+          targetAnchor.set(bx, T.MathUtils.lerp(pressedY, hoverY + 0.05, p), buttonZ);
+          wantContact = 1 - T.MathUtils.smoothstep(p, 0, 0.28);
+          smoothTime = 0.045;
+        }
+
+        // Pronated approach angled gently downward so index pad strikes flush & centered on cap
+        dirFwd.set(-0.26, -0.46, -0.85).normalize();
+        dirPalm.set(-0.14, -0.98, 0.12).normalize();
+        playerRig.buildHandQuat(dirFwd, dirPalm, targetHandQuat);
+      } else {
+        armPressIdx = -1;
+      }
+    }
+
+    // Determine active non-button hardware interactions
+    const isPlaying = !audio.paused && !audio.ended && !audio.error;
+    const turningVolume = !pressingNow && dialDrag !== null;
+    const draggingVinyl = !pressingNow && !turningVolume && drag?.mode === "vinyl" && album.dragging;
+    const draggingTonearm =
+      !pressingNow &&
+      !turningVolume &&
+      !draggingVinyl &&
+      ((drag?.mode === "tonearm" && album.dragging) || (cueingTonearm && moving && isPlaying));
+    if (cueingTonearm && (!moving || !isPlaying)) {
+      cueingTonearm = false;
+    }
+
+    const knobReleasing = !pressingNow && !turningVolume && now < knobReleaseUntil;
+    const tonearmReleasing =
+      !pressingNow && !turningVolume && !draggingTonearm && !draggingVinyl && now < tonearmReleaseUntil;
+    const vinylReleasing =
+      !pressingNow && !turningVolume && !draggingVinyl && !draggingTonearm && now < vinylReleaseUntil;
+
+    const interacting =
+      pressingNow ||
+      turningVolume ||
+      draggingVinyl ||
+      draggingTonearm ||
+      knobReleasing ||
+      tonearmReleasing ||
+      vinylReleasing;
+
+    // 2. VOLUME KNOB ADJUSTMENT — Thumb-index C-pinch straddling cylinder wall, rotating around knob Y axis
+    if (pressingNow) {
+      // Button press targetAnchor & targetHandQuat already configured in Phase 1..4 above
+    } else if (turningVolume || knobReleasing) {
+      wantKnob = 1;
+      nextAnchorMode = "knob";
+      const grabElapsed = dialDrag ? now - dialDrag.startTime : 999;
+      // Approach cleanly from above the knob before settling onto the cylinder wall
+      const approachLift =
+        turningVolume
+          ? (1 - T.MathUtils.smoothstep(grabElapsed, 0, 140)) * 0.16
+          : T.MathUtils.smoothstep(now - (knobReleaseUntil - 180), 0, 180) * 0.18;
+      wantGripOpen =
+        turningVolume
+          ? 1 - T.MathUtils.smoothstep(grabElapsed, 40, 150)
+          : T.MathUtils.smoothstep(now - (knobReleaseUntil - 180), 0, 140);
+
+      targetAnchor.set(knobX, knobGripY + approachLift, knobZ);
+
+      // Synchronize hand rotation with knob indicator angle while keeping the ulnar/right side of
+      // the hand & wrist strictly left of the tall walnut speaker cabinet wall (x = 4.24)!
+      // Approach from straight-front with steeper downward pitch (-0.58) so the wrist stays elevated
+      // and centered over the turntable, combining bounded horizontal yaw with axial forearm pronation/supination.
+      const deltaVol = audio.volume - knobGripBaseVol;
+      const desiredDeltaYaw = T.MathUtils.clamp(-deltaVol * Math.PI * 1.5, -1.25, 1.25);
+      const yawFollow = reduced.matches ? 1 : 1 - Math.exp(-18 * dt);
+      knobSmoothYaw = T.MathUtils.lerp(knobSmoothYaw, desiredDeltaYaw, yawFollow);
+
+      const baseYaw = -0.08;
+      // Keep totalYaw <= +0.20 so wristX stays <= 3.55 and right palm edge stays < 4.00 (strictly clear of x = 4.24 wood wall!)
+      const totalYaw = T.MathUtils.clamp(baseYaw + knobSmoothYaw * 0.48, -0.68, 0.20);
+      const sy = Math.sin(totalYaw);
+      const cy = Math.cos(totalYaw);
+      const horiz = 0.81;
+      dirFwd.set(-sy * horiz, -0.585, -cy * horiz).normalize();
+      // Coupled forearm pronation/supination roll rotates the thumb-index pinch smoothly with the dial
+      const rollTilt = T.MathUtils.clamp(-knobSmoothYaw * 0.46, -0.62, 0.62);
+      const cr = Math.cos(rollTilt);
+      const sr = Math.sin(rollTilt);
+      // Local right vector perpendicular to dirFwd in XZ: (cy, 0, -sy)
+      dirPalm.set(
+        -cy * (0.12 + sr * 0.52),
+        -cr,
+        sy * (0.12 + sr * 0.52),
+      ).normalize();
+      playerRig.buildHandQuat(dirFwd, dirPalm, targetHandQuat);
+      smoothTime = turningVolume ? 0.042 : 0.085;
+    }
+    // 3. RECORD HANDLING — Dual-fingertip pad contact on vinyl surface with natural arched wrist
+    else if (draggingVinyl || vinylReleasing) {
+      wantRecord = 1;
+      nextAnchorMode = "record";
+      const dragElapsed = drag ? now - drag.startTime : 999;
+      const lift =
+        draggingVinyl
+          ? (1 - T.MathUtils.smoothstep(dragElapsed, 0, 130)) * 0.18
+          : T.MathUtils.smoothstep(now - (vinylReleaseUntil - 180), 0, 180) * 0.22;
+      wantGripOpen = draggingVinyl
+        ? (1 - T.MathUtils.smoothstep(dragElapsed, 0, 120)) * 0.5
+        : 0.6;
+
+      if (draggingVinyl) {
+        clampVinylContact(vinylContactTarget);
+        lastReleaseAnchor.copy(vinylContactTarget);
+      }
+      targetAnchor.copy(draggingVinyl ? vinylContactTarget : lastReleaseAnchor);
+      targetAnchor.y = vinylTopY + lift;
+
+      // Align forearm & fingers naturally along shoulder -> vinyl contact direction
+      playerRig.getShoulderWorld(shoulderRef);
+      dirFwd.set(
+        targetAnchor.x - shoulderRef.x,
+        0,
+        targetAnchor.z - shoulderRef.z,
+      );
+      if (dirFwd.lengthSq() < 1e-4) dirFwd.set(-0.4, 0, -0.9);
+      dirFwd.normalize();
+      // Gentle downward finger angle (-0.34) with wrist comfortably elevated above vinyl & spindle
+      dirFwd.y = -0.34;
+      dirFwd.normalize();
+      dirPalm.set(-0.12, -0.98, 0.10).normalize();
+      playerRig.buildHandQuat(dirFwd, dirPalm, targetHandQuat);
+      smoothTime = draggingVinyl ? 0.045 : 0.09;
+    }
+    // 4. TONEARM MANIPULATION — Delicate precision pinch on outer headshell finger-lift tab
+    else if (draggingTonearm || tonearmReleasing) {
+      wantTonearm = 1;
+      nextAnchorMode = "tonearm";
+      pivot.updateMatrixWorld(true);
+      headshellGrip.getWorldPosition(gripWorld);
+
+      // Compute outer-right normal of headshell in world XZ so fingers stay strictly on the
+      // outer metallic finger-lift side and NEVER intersect the black headshell, cartridge, or vinyl!
+      const armYaw = pivot.rotation.y + rake;
+      const outerX = Math.cos(armYaw);
+      const outerZ = -Math.sin(armYaw);
+
+      const grabElapsed = drag ? now - drag.startTime : 999;
+      const lift =
+        draggingTonearm
+          ? (1 - T.MathUtils.smoothstep(grabElapsed, 0, 130)) * 0.15
+          : T.MathUtils.smoothstep(now - (tonearmReleaseUntil - 190), 0, 190) * 0.20;
+      wantGripOpen =
+        draggingTonearm
+          ? (1 - T.MathUtils.smoothstep(grabElapsed, 30, 130)) * 0.7
+          : T.MathUtils.smoothstep(now - (tonearmReleaseUntil - 190), 0, 140) * 0.85;
+
+      targetAnchor.set(
+        gripWorld.x + outerX * 0.095,
+        gripWorld.y + 0.036 + lift,
+        gripWorld.z + outerZ * 0.095,
+      );
+      if (draggingTonearm) {
+        lastReleaseAnchor.copy(targetAnchor);
+        lastReleaseAnchor.y = gripWorld.y + 0.036;
+      } else {
+        targetAnchor.copy(lastReleaseAnchor);
+        targetAnchor.y += lift;
+      }
+
+      // Approach cleanly from right-front, rotated smoothly with tonearm yaw, palm gently angled
+      // upward/outward so curled middle/ring/pinky fingers float clear of the platter & rest cradle
+      const handYaw = 0.58 + (pivot.rotation.y - parked) * 0.55;
+      dirFwd.set(-Math.sin(handYaw) * 0.92, -0.34, -Math.cos(handYaw) * 0.92).normalize();
+      dirPalm.set(-0.34, -0.91, 0.22).normalize();
+      playerRig.buildHandQuat(dirFwd, dirPalm, targetHandQuat);
+      smoothTime = draggingTonearm ? 0.042 : 0.095;
+    }
+    // 5. IDLE POSE — Calm, anatomically grounded resting hand strictly CLEAR of the tall right speaker
+    //    cabinet (x in [4.24, 7.42], y <= 5.32, z <= 2.27), turntable buttons, and sleeve text.
+    else {
+      nextAnchorMode = "idle";
+      const tView = T.MathUtils.smoothstep(progress, 0, 1);
+      const zoom = T.MathUtils.smoothstep(progress, 1, 2);
+      const breathY = reduced.matches ? 0 : Math.sin(now * 0.0014) * 0.022;
+      const swayX = reduced.matches ? 0 : -pointerLookX * 0.045;
+      const swayZ = reduced.matches ? 0 : pointerLookY * 0.038;
+
+      // Keep idle hand strictly in front of the speaker front wall (z >= 2.55) or above the speaker top (y >= 5.75)
+      const idleX = T.MathUtils.lerp(3.78, T.MathUtils.lerp(3.86, 6.20, zoom), tView);
+      const idleY = T.MathUtils.lerp(4.86, T.MathUtils.lerp(4.92, 5.78, zoom), tView);
+      const idleZ = T.MathUtils.lerp(2.58, T.MathUtils.lerp(2.68, 2.52, zoom), tView);
+      targetAnchor.set(idleX + swayX, idleY + breathY, idleZ + swayZ);
+
+      const idleYaw = T.MathUtils.lerp(0.32, 0.22, tView);
+      dirFwd.set(-Math.sin(idleYaw) * 0.96, -0.20, -Math.cos(idleYaw) * 0.96).normalize();
+      dirPalm.set(-0.22, -0.96, 0.14).normalize();
+      playerRig.buildHandQuat(dirFwd, dirPalm, targetHandQuat);
+      smoothTime = 0.14;
+    }
+
+    activeAnchorMode = nextAnchorMode;
+    const wantInteractWeight = interacting ? 1 : 0;
+
+    if (!armInitialized) {
+      armInitialized = true;
+      curAnchor.copy(targetAnchor);
+      velAnchor.set(0, 0, 0);
+      curHandQuat.copy(targetHandQuat);
+      posePress = wantPress;
+      poseKnob = wantKnob;
+      poseTonearm = wantTonearm;
+      poseRecord = wantRecord;
+      poseContact = wantContact;
+      poseGripOpen = wantGripOpen;
+      armInteractWeight = wantInteractWeight;
+    } else if (reduced.matches) {
+      curAnchor.copy(targetAnchor);
+      velAnchor.set(0, 0, 0);
+      curHandQuat.copy(targetHandQuat);
+      posePress = wantPress;
+      poseKnob = wantKnob;
+      poseTonearm = wantTonearm;
+      poseRecord = wantRecord;
+      poseContact = wantContact;
+      poseGripOpen = wantGripOpen;
+      armInteractWeight = wantInteractWeight;
+    } else {
+      smoothDampVec3(curAnchor, targetAnchor, velAnchor, smoothTime, dt);
+      const quatFollow = 1 - Math.exp(-(interacting ? 15 : 8.5) * dt);
+      curHandQuat.slerp(targetHandQuat, quatFollow);
+      const poseSmooth = interacting ? 0.055 : 0.11;
+      [posePress, posePressVel] = smoothDampScalar(posePress, wantPress, posePressVel, poseSmooth, dt);
+      [poseKnob, poseKnobVel] = smoothDampScalar(poseKnob, wantKnob, poseKnobVel, poseSmooth, dt);
+      [poseTonearm, poseTonearmVel] = smoothDampScalar(poseTonearm, wantTonearm, poseTonearmVel, poseSmooth, dt);
+      [poseRecord, poseRecordVel] = smoothDampScalar(poseRecord, wantRecord, poseRecordVel, poseSmooth, dt);
+      [armInteractWeight, armInteractVel] = smoothDampScalar(
+        armInteractWeight,
+        wantInteractWeight,
+        armInteractVel,
+        0.09,
+        dt,
+      );
+      const fineFollow = 1 - Math.exp(-22 * dt);
+      poseContact = T.MathUtils.lerp(poseContact, wantContact, fineFollow);
+      poseGripOpen = T.MathUtils.lerp(poseGripOpen, wantGripOpen, fineFollow);
+    }
+
+    // Smooth hardware collision clearance around the tall right speaker cabinet
+    // (box: x in [4.24, 7.42], y <= 5.32, z <= 2.27) so transitioning hands never clip walnut geometry
+    if (curAnchor.x > 4.02 && curAnchor.z < 2.48 && curAnchor.y < 5.56) {
+      const penX = curAnchor.x - 4.02;
+      const penZ = 2.48 - curAnchor.z;
+      const penY = 5.56 - curAnchor.y;
+      if (penY <= penX && penY <= penZ) curAnchor.y = 5.56;
+      else if (penZ <= penX) curAnchor.z = 2.48;
+      else curAnchor.x = 4.02;
+    }
+
+    const poses: HandPoseWeights = {
+      press: posePress,
+      knob: poseKnob,
+      tonearm: poseTonearm,
+      record: poseRecord,
+      pressContact: poseContact,
+      gripOpen: poseGripOpen,
+    };
+
+    playerRig.solve(
+      {
+        anchorWorld: curAnchor,
+        handWorldQuat: curHandQuat,
+        poses,
+        anchorMode: activeAnchorMode,
+        interactionWeight: armInteractWeight,
+        cameraProgress: progress,
+        cameraPitch: currentCamPitch,
+        sleeveZoom: currentSleeveZoom,
+        lookX: pointerLookX,
+        lookY: pointerLookY,
+        reducedMotion: reduced.matches,
+      },
+      now / 1000,
+      dt,
+    );
+
+    // EXACT 1:1 PHYSICAL CONTACT SYNC for button caps:
+    // Depress the target button cap ONLY when the actual solved anchor/fingertip descends into the cap surface!
+    if (armPressIdx >= 0) {
+      const bx = buttons[armPressIdx];
+      const horizDist = Math.hypot(curAnchor.x - bx, curAnchor.z - buttonZ);
+      if (horizDist < 0.085 && curAnchor.y < buttonCapTopY) {
+        const travel = T.MathUtils.clamp(buttonCapTopY - curAnchor.y, 0, 0.016);
+        buttonCaps[armPressIdx].position.y = buttonCapBaseY - travel;
+        buttonGlyphs[armPressIdx].position.y = buttonGlyphBaseY - travel;
+      }
+    }
+
+    const dist = curAnchor.distanceTo(targetAnchor);
+    const angleDiff = curHandQuat.angleTo(targetHandQuat);
+    const active =
+      interacting ||
+      !reduced.matches ||
+      dist > 0.002 ||
+      velAnchor.lengthSq() > 0.0001 ||
+      angleDiff > 0.002;
+    if (!active) armLast = 0;
+    return active;
+  }
+
+  function armTick() {
+    armFrame = 0;
+    if (disposed) return;
+    const stillMoving = updateTestArm(performance.now());
+    draw();
+    if (stillMoving && !reduced.matches) {
+      armFrame = requestAnimationFrame(armTick);
+    }
+  }
+
+  function scheduleArmTick() {
+    if (reduced.matches) {
+      updateTestArm(performance.now());
+      draw();
+      return;
+    }
+    if (!armFrame) {
+      armFrame = requestAnimationFrame(armTick);
+    }
+  }
 
   // Solve the triangle between spindle, pivot and stylus at each groove.
   const dx = 3.3 - stylus.x,
@@ -1408,6 +1924,9 @@ export function createPlayer(
     lifted = album.dragging;
     target = next;
     last = active ? now : 0;
+    if (updateTestArm(now) && !armFrame && !reduced.matches) {
+      armFrame = requestAnimationFrame(armTick);
+    }
     if (
       moving ||
       album.dragging ||
@@ -1492,6 +2011,8 @@ export function createPlayer(
       height / (2 * Math.tan(T.MathUtils.degToRad(camera.fov / 2)));
     const pitch = T.MathUtils.lerp(0.79, Math.PI / 2, t);
     const yaw = 0.39 * (1 - t);
+    currentCamPitch = pitch;
+    currentSleeveZoom = zoom;
     camera.position.set(
       center +
         1.82 * t +
@@ -1501,6 +2022,9 @@ export function createPlayer(
       0.22 * t * (1 - zoom) + 0.035 * zoom + Math.cos(yaw) * Math.cos(pitch) * distance,
     );
     camera.rotation.set(-pitch, yaw, sleeve.rotation.y * zoom, "YXZ");
+    if (updateTestArm(performance.now()) && !armFrame && !reduced.matches) {
+      armFrame = requestAnimationFrame(armTick);
+    }
     draw();
   }
   function focus(next: 0 | 1 | 2) {
@@ -1544,8 +2068,9 @@ export function createPlayer(
   }
 
   const vinylPlane = new T.Plane(new T.Vector3(0, 1, 0), -4.675);
+  const vinylHitPt = new T.Vector3();
   function groove() {
-    const point = ray.ray.intersectPlane(vinylPlane, new T.Vector3());
+    const point = ray.ray.intersectPlane(vinylPlane, vinylHitPt);
     return point ? Math.hypot(point.x - 1.22, point.z) : 1.49;
   }
   function action(event: MouseEvent) {
@@ -1565,36 +2090,83 @@ export function createPlayer(
       if (i >= 0) return [-1, 1, 0][i];
     }
     if (!focused) return "focus";
-    if (groove() <= 1.55 || ray.intersectObject(pivot, true).length)
-      return "record";
+    // Distinguish direct tonearm manipulation from vinyl record handling
+    pivot.updateMatrixWorld(true);
+    headshellGrip.getWorldPosition(gripWorld);
+    const armHit =
+      ray.intersectObject(pivot, true).length > 0 ||
+      (button && Math.hypot(button.x - gripWorld.x, button.z - gripWorld.z) < 0.32);
+    if (armHit) return "tonearm";
+    if (groove() <= 1.55) return "vinyl";
     return "deck";
   }
-  let dialDrag: { id: number; y: number; value: number } | null = null;
+  let dialDrag: { id: number; y: number; value: number; startTime: number } | null = null;
   let ignoreClick = false;
-  let drag: { id: number; x: number; y: number } | null = null;
+  let drag: {
+    id: number;
+    x: number;
+    y: number;
+    mode: "vinyl" | "tonearm";
+    startTime: number;
+  } | null = null;
+  let buttonPressedOnDown = false;
   function down(event: PointerEvent) {
     ignoreClick = false;
-    if (event.isPrimary && event.button === 0 && action(event) === "volume") {
-      dialDrag = { id: event.pointerId, y: event.clientY, value: audio.volume };
-      canvas.setPointerCapture(event.pointerId);
+    buttonPressedOnDown = false;
+    const act = action(event);
+    if (event.isPrimary && event.button === 0 && typeof act === "number") {
+      buttonPressedOnDown = true;
+      triggerButtonPress(act === -1 ? 0 : act === 1 ? 1 : 2);
       return;
     }
-    if (event.button !== 0 || !event.isPrimary || action(event) !== "record")
+    if (event.isPrimary && event.button === 0 && act === "volume") {
+      const now = performance.now();
+      dialDrag = { id: event.pointerId, y: event.clientY, value: audio.volume, startTime: now };
+      knobGripBaseVol = audio.volume;
+      knobSmoothYaw = 0;
+      knobReleaseUntil = 0;
+      canvas.setPointerCapture(event.pointerId);
+      scheduleArmTick();
       return;
-    drag = { id: event.pointerId, x: event.clientX, y: event.clientY };
+    }
+    if (event.button !== 0 || !event.isPrimary || (act !== "vinyl" && act !== "tonearm"))
+      return;
+    const now = performance.now();
+    if (act === "vinyl") {
+      const pt = ray.ray.intersectPlane(vinylPlane, new T.Vector3());
+      if (pt) {
+        vinylContactTarget.copy(pt);
+        clampVinylContact(vinylContactTarget);
+      }
+      vinylReleaseUntil = 0;
+    } else {
+      tonearmReleaseUntil = 0;
+    }
+    drag = { id: event.pointerId, x: event.clientX, y: event.clientY, mode: act, startTime: now };
     canvas.setPointerCapture(event.pointerId);
   }
   function release(event: PointerEvent) {
     if (dialDrag?.id === event.pointerId) {
       dialDrag = null;
+      knobReleaseUntil = performance.now() + 180;
       ignoreClick = true;
+      scheduleArmTick();
       return;
     }
     if (!drag || drag.id !== event.pointerId) return;
+    const mode = drag.mode;
     ignoreClick = true;
     drag = null;
-    if (album.dragging) album.release(event.type !== "pointerup");
-    else if (event.type === "pointerup") album.transport();
+    if (album.dragging) {
+      if (mode === "vinyl") vinylReleaseUntil = performance.now() + 180;
+      else tonearmReleaseUntil = performance.now() + 190;
+      album.release(event.type !== "pointerup");
+      scheduleArmTick();
+    } else if (event.type === "pointerup") {
+      if (mode === "tonearm") cueingTonearm = true;
+      album.transport();
+      scheduleArmTick();
+    }
     canvas.style.cursor = "";
   }
   function click(event: MouseEvent) {
@@ -1603,14 +2175,33 @@ export function createPlayer(
       return;
     }
     const target = action(event);
-    if (typeof target === "number") album.transport(target);
-    else focus(target === "sleeve" ? 2 : target === "outside" ? 0 : 1);
+    if (typeof target === "number") {
+      if (!buttonPressedOnDown) {
+        triggerButtonPress(target === -1 ? 0 : target === 1 ? 1 : 2);
+      }
+      buttonPressedOnDown = false;
+      album.transport(target);
+    } else focus(target === "sleeve" ? 2 : target === "outside" ? 0 : 1);
     canvas.style.cursor = "";
   }
   function hover(event: PointerEvent) {
+    const rect = canvas.getBoundingClientRect();
+    if (rect.width > 0 && rect.height > 0) {
+      pointerLookX = T.MathUtils.clamp(
+        ((event.clientX - rect.left) / rect.width) * 2 - 1,
+        -1,
+        1,
+      );
+      pointerLookY = T.MathUtils.clamp(
+        1 - ((event.clientY - rect.top) / rect.height) * 2,
+        -1,
+        1,
+      );
+    }
     const target = action(event);
     if (dialDrag?.id === event.pointerId) {
       volume(dialDrag.value + (dialDrag.y - event.clientY) / 150);
+      scheduleArmTick();
       draw();
       return;
     }
@@ -1624,14 +2215,22 @@ export function createPlayer(
         Math.hypot(event.clientX - drag.x, event.clientY - drag.y) > 4
       ) {
         canvas.style.cursor = "grabbing";
+        if (drag.mode === "vinyl") {
+          const pt = ray.ray.intersectPlane(vinylPlane, new T.Vector3());
+          if (pt) {
+            vinylContactTarget.copy(pt);
+            clampVinylContact(vinylContactTarget);
+          }
+        }
         album.scrub(timeAt(groove()));
+        scheduleArmTick();
       }
       return;
     }
     canvas.style.cursor =
       typeof target === "number"
         ? "pointer"
-        : target === "record"
+        : target === "vinyl" || target === "tonearm"
           ? "grab"
           : target === "focus" || target === "sleeve"
             ? "zoom-in"
@@ -1646,10 +2245,17 @@ export function createPlayer(
     if (event.key.toLowerCase() === "s") focus(focused === 2 ? 1 : 2);
     if (event.key === " ") {
       event.preventDefault();
+      triggerButtonPress(2);
       album.transport();
     }
-    if (event.key === "ArrowRight") album.transport(1);
-    if (event.key === "ArrowLeft") album.transport(-1);
+    if (event.key === "ArrowRight") {
+      triggerButtonPress(1);
+      album.transport(1);
+    }
+    if (event.key === "ArrowLeft") {
+      triggerButtonPress(0);
+      album.transport(-1);
+    }
   }
   canvas.addEventListener("pointerdown", down);
   canvas.addEventListener("pointerup", release);
@@ -1674,8 +2280,11 @@ export function createPlayer(
     canvas.style.transform = zoomed
       ? `translate(${x}px,${y}px) scale(${width / w},${height / h})`
       : "";
-    if (zoomed) camera.setViewOffset(w, h, x, y, width, height);
-    else camera.clearViewOffset();
+    if (zoomed) {
+      camera.setViewOffset(w, h, x, y, width, height);
+    } else {
+      camera.clearViewOffset();
+    }
     camera.aspect = w / h;
     camera.updateProjectionMatrix();
     const ratio = lab
@@ -1698,10 +2307,82 @@ export function createPlayer(
   viewport?.addEventListener("resize", resize);
   viewport?.addEventListener("scroll", resize);
   resize();
+
+  if (process.env.NODE_ENV !== "production") {
+    let customCam = false;
+    (window as unknown as Record<string, unknown>).__playerDebug = {
+      isReady: () => playerRig.isReady(),
+      setProgress: (p: number) => {
+        customCam = false;
+        progress = T.MathUtils.clamp(p, 0, 2);
+        focused = p >= 1.5 ? 2 : p >= 0.5 ? 1 : 0;
+        pose();
+        updateTestArm(performance.now());
+        draw();
+      },
+      setCamera: (
+        pos: [number, number, number],
+        lookAt: [number, number, number],
+        fov = 28,
+      ) => {
+        customCam = true;
+        camera.fov = fov;
+        camera.position.set(...pos);
+        camera.lookAt(...lookAt);
+        camera.updateProjectionMatrix();
+        camera.updateMatrixWorld(true);
+        draw();
+      },
+      resetCamera: () => {
+        customCam = false;
+        camera.fov = 20;
+        camera.updateProjectionMatrix();
+        pose();
+      },
+      projectWorld: (x: number, y: number, z: number) => {
+        camera.updateMatrixWorld(true);
+        const v = new T.Vector3(x, y, z).project(camera);
+        const rect = canvas.getBoundingClientRect();
+        return {
+          x: rect.left + (v.x * 0.5 + 0.5) * rect.width,
+          y: rect.top + (-v.y * 0.5 + 0.5) * rect.height,
+        };
+      },
+      getTargets: () => {
+        pivot.updateMatrixWorld(true);
+        headshellGrip.getWorldPosition(gripWorld);
+        const tip = playerRig.getIndexTipWorld(new T.Vector3());
+        const pinch = playerRig.getPinchCenterWorld(new T.Vector3());
+        const sh = playerRig.getShoulderWorld(new T.Vector3());
+        return {
+          buttons: buttons.map((bx) => [bx, buttonCapTopY, buttonZ]),
+          buttonCapYs: buttonCaps.map((c) => c.position.y),
+          knob: [knobX, knobGripY, knobZ],
+          knobDot: [dot.position.x, dot.position.y, dot.position.z],
+          volume: audio.volume,
+          headshellGrip: [gripWorld.x, gripWorld.y, gripWorld.z],
+          vinylCenter: [1.22, vinylTopY, 0],
+          indexTip: [tip.x, tip.y, tip.z],
+          pinchCenter: [pinch.x, pinch.y, pinch.z],
+          shoulder: [sh.x, sh.y, sh.z],
+          curAnchor: [curAnchor.x, curAnchor.y, curAnchor.z],
+          anchorMode: activeAnchorMode,
+          customCam,
+        };
+      },
+    };
+  }
+
   return () => {
     disposed = true;
+    if (process.env.NODE_ENV !== "production") {
+      delete (window as unknown as Record<string, unknown>).__playerDebug;
+    }
     cancelAnimationFrame(pendingDraw);
     cancelAnimationFrame(spinFrame);
+    cancelAnimationFrame(armFrame);
+    scene.remove(playerRig.group);
+    playerRig.dispose();
     album.dispose();
     canvas.removeEventListener("pointerdown", down);
     canvas.removeEventListener("pointerup", release);
