@@ -1,7 +1,10 @@
 import tracks from "./resort.json";
 
 const root = (
-  process.env.NEXT_PUBLIC_PLAYER_MEDIA_URL || "/player-audio"
+  process.env.NEXT_PUBLIC_PLAYER_MEDIA_URL ||
+  (process.env.NODE_ENV === "production"
+    ? "https://pub-ce94f9ca6db9475cbe4c383be3c6c258.r2.dev"
+    : "/player-audio")
 ).replace(/\/$/, "");
 const duration = tracks.reduce((sum, track) => sum + track.duration, 0);
 export const starts = tracks.map((_, i) =>
