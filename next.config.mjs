@@ -1,3 +1,5 @@
+import { withDialKit } from "dialkit/next";
+
 /** @type {import('next').NextConfig} */
 const nextConfig = {
     reactStrictMode: false,
@@ -20,4 +22,4 @@ const nextConfig = {
     },
 };
 
-export default nextConfig;
+export default withDialKit(nextConfig);

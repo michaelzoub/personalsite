@@ -60,13 +60,13 @@ export const projects: Project[] = [
     iconText: 'MR',
     iconClassName: 'bg-zinc-950 text-white',
     description:
-      'An evaluation and reinforcement learning environment investigating whether multimodal agents can reconstruct explorable 3D interiors from reference images.',
+      'An RL environment testing whether multimodal agents can reconstruct 3D interiors in Minecraft from reference images.',
     label: {
       text: 'Supported by',
       image: { src: '/prime-intellect.svg', alt: 'Prime Intellect', width: 161, height: 21 },
     },
     hoverDetail:
-      'An evaluation and reinforcement learning environment investigating whether multimodal agents can reconstruct explorable 3D interiors from reference images.',
+      'An RL environment testing whether multimodal agents can reconstruct 3D interiors in Minecraft from reference images.',
     url: 'https://mine-reconstruct.xyz/',
     buttonText: 'View environment',
     buttonWidth: 'w-[136px]',

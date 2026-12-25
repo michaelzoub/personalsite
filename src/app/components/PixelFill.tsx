@@ -39,7 +39,9 @@ export function PixelLabel({
   rows = 3,
   seed = 1,
   at,
-  colors,
+  baseColor = '#000000',
+  accents = [],
+  accentChance = 0.18,
   on = '#ffffff',
   className,
   style,
@@ -49,7 +51,9 @@ export function PixelLabel({
   rows?: number
   seed?: number
   at: number
-  colors: readonly string[]
+  baseColor?: string
+  accents?: readonly string[]
+  accentChance?: number
   on?: string
   className?: string
   style?: CSSProperties
@@ -59,12 +63,19 @@ export function PixelLabel({
 
   const cells = useMemo(() => {
     const rand = seeded(seed)
-    return Array.from({ length: cols * rows }, (_, i) => ({
-      col: i % cols,
-      jitter: rand(),
-      color: colors[Math.floor(rand() * colors.length)],
-    }))
-  }, [cols, rows, seed, colors])
+    return Array.from({ length: cols * rows }, (_, i) => {
+      const jitter = rand()
+      const willFlash = accents.length > 0 && rand() < accentChance
+      const accent = willFlash ? accents[Math.floor(rand() * accents.length)] : null
+      const flashOffset = rand()
+      return {
+        col: i % cols,
+        jitter,
+        accent,
+        flashOffset,
+      }
+    })
+  }, [cols, rows, seed, accents, accentChance])
 
   useEffect(() => {
     const host = hostRef.current
@@ -77,7 +88,7 @@ export function PixelLabel({
       const denom = Math.max(cols - 1, 1)
       const sweepDelay = (i: number) => (cells[i].col / denom) * 0.24 + cells[i].jitter * 0.032
 
-      gsap.set(pxEls, { opacity: 0, force3D: true, willChange: 'opacity' })
+      gsap.set(pxEls, { opacity: 0, backgroundColor: baseColor, force3D: true, willChange: 'opacity' })
 
       const tl = gsap.timeline({
         delay: at / 1000,
@@ -120,16 +131,25 @@ export function PixelLabel({
           { opacity: 0.62, filter: 'brightness(1) invert(0)', duration: 0.22, ease: 'power2.inOut' },
           0.34,
         )
+
+      cells.forEach((cell, i) => {
+        if (!cell.accent) return
+        const el = pxEls[i]
+        if (!el) return
+        const flashAt = sweepDelay(i) + 0.04 + cell.flashOffset * 0.12
+        tl.to(el, { backgroundColor: cell.accent, duration: 0.03, ease: 'none' }, flashAt)
+          .to(el, { backgroundColor: baseColor, duration: 0.09, ease: 'power2.out' }, flashAt + 0.065)
+      })
     }, host)
 
     return () => ctx.revert()
-  }, [at, cells, cols, on])
+  }, [at, baseColor, cells, cols, on])
 
   return (
     <span ref={hostRef} className={className} style={style}>
       <span className="px-fill" aria-hidden style={{ '--cols': cols, '--rows': rows } as CSSProperties}>
-        {cells.map((cell, i) => (
-          <span key={i} className="px-gsap" style={{ backgroundColor: cell.color }} />
+        {cells.map((_, i) => (
+          <span key={i} className="px-gsap" style={{ backgroundColor: baseColor }} />
         ))}
       </span>
       {children}

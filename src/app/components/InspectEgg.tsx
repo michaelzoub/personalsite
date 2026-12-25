@@ -4,7 +4,7 @@ import gsap from 'gsap'
 import { usePathname } from 'next/navigation'
 import { Fragment, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
 import { createPortal } from 'react-dom'
-import { LuArrowUpRight, LuX } from 'react-icons/lu'
+import { LuCornerDownLeft, LuX } from 'react-icons/lu'
 import { palette } from '../data/palette'
 import { pixelPaths } from './pixels'
 import { BrandStripes } from './BrandMark'
@@ -24,7 +24,7 @@ type Pin = { el: Element; x: number; y: number }
 type Layout = { boxes: Box[]; gaps: Gap[]; pins: Pin[] }
 type Hover = Rect & { name: string; className: string; margin: Edges; padding: Edges; border: Edges }
 
-const TRACK = { src: '/audio/texture-401.mp3', title: 'Texture 401', artist: 'Joachim Spieth' }
+const TRACK = { src: '/audio/waldmeister.mp3', title: 'Waldmeister', artist: 'Skee Mask' }
 const DWELL_MS = 320
 // Touch has no hover, so the corner answers to a tap or a short press instead.
 const CORNER = 72
@@ -41,7 +41,12 @@ const SHADOW = '0 8px 24px rgba(15,28,48,.08), 0 1px 3px rgba(15,28,48,.05)'
 // Chrome's box-model colors, swapped for the logo's five stripes.
 const [red, orange, yellow, amber] = palette.map((color) => color.base)
 const colorVars = { '--gap': red, '--margin': orange, '--padding': yellow, '--hover': amber } as CSSProperties
-const amberTint = palette[3].tint
+const choices = [
+  { id: 'random', label: 'Surprise me', color: palette[0].base, path: 'M4 0h1v2h1v1h1v1h2v1H7v1H6v1H5v2H4V7H3V6H2V5H0V4h2V3h1V2h1Z' },
+  { id: 'inspect', label: 'Peek behind the curtain', color: palette[1].base, path: 'M0 0h9v9H0ZM1 1v7h7V1ZM3 3h3v3H3Z' },
+  { id: 'player', label: 'Take a spin', color: palette[2].base, path: 'M2 0h5v1h1v1h1v5H8v1H7v1H2V8H1V7H0V2h1V1h1ZM3 3v3h3V3Z' },
+] as const
+type Destination = 'inspect' | 'player' | null
 
 const LANDMARKS = new Set(['MAIN', 'HEADER', 'SECTION', 'NAV', 'ARTICLE', 'ASIDE', 'FOOTER', 'UL', 'OL', 'FIGURE', 'H1', 'H2'])
 const LEAVES = new Set(['SVG', 'PRE', 'CANVAS', 'VIDEO', 'IFRAME', 'PICTURE'])
@@ -93,15 +98,26 @@ export function InspectEgg() {
   const dwell = useRef<number>()
   const audio = useRef<HTMLAudioElement | null>(null)
   const fade = useRef<gsap.core.Tween | null>(null)
+  const stopTimer = useRef<number>()
 
   useEffect(() => {
     setMounted(true)
     return () => {
       window.clearTimeout(dwell.current)
+      window.clearTimeout(stopTimer.current)
       fade.current?.kill()
       audio.current?.pause()
     }
   }, [])
+
+  // Preload the track as soon as the dialog opens so clicking Start plays immediately without decode stutter.
+  useEffect(() => {
+    if (stage !== 'dialog' || audio.current) return
+    const track = new Audio(TRACK.src)
+    track.preload = 'auto'
+    track.loop = true
+    audio.current = track
+  }, [stage])
 
   useEffect(() => {
     const root = document.documentElement
@@ -146,41 +162,65 @@ export function InspectEgg() {
       window.clearTimeout(timer)
       timer = window.setTimeout(fire, 0)
     }
-    window.addEventListener('pointerdown', onDown, { passive: true })
-    window.addEventListener('pointermove', onMove, { passive: true })
-    window.addEventListener('pointerup', onUp)
-    window.addEventListener('pointercancel', reset)
+    window.addEventListener('pointerdown', onDown, { passive: true, capture: true })
+    window.addEventListener('pointermove', onMove, { passive: true, capture: true })
+    window.addEventListener('pointerup', onUp, true)
+    window.addEventListener('pointercancel', reset, true)
     return () => {
       reset()
-      window.removeEventListener('pointerdown', onDown)
-      window.removeEventListener('pointermove', onMove)
-      window.removeEventListener('pointerup', onUp)
-      window.removeEventListener('pointercancel', reset)
+      window.removeEventListener('pointerdown', onDown, true)
+      window.removeEventListener('pointermove', onMove, true)
+      window.removeEventListener('pointerup', onUp, true)
+      window.removeEventListener('pointercancel', reset, true)
     }
   }, [stage, launchRef])
 
   // Called inside the click handler so the browser treats it as user-initiated.
   const play = () => {
+    window.clearTimeout(stopTimer.current)
     const track = audio.current ?? new Audio(TRACK.src)
     audio.current = track
     track.loop = true
-    // Wire Web Audio here, inside the click, so the context is allowed to run.
-    // Volume lives on a gain node after the analyser, so the EQ always hears
-    // the track at full level.
-    const level = levelFor(track)
-    level.value = 0
-    void track.play().catch(() => {})
     fade.current?.kill()
-    fade.current = gsap.to(level, { value: .6, duration: 1.8, ease: 'power1.out' })
+    // Wire Web Audio here, inside the click, so the context is allowed to run.
+    // Schedule the fade on the audio thread so main-thread blueprint work can't cause audio glitches.
+    let graph: AudioGraph | null = null
+    try { graph = graphFor(track) } catch (error) { console.warn('Audio graph unavailable', error) }
+    if (graph) {
+      track.volume = 1
+      const ctx = graph.analyser.context as AudioContext
+      const now = ctx.currentTime
+      graph.gain.gain.cancelScheduledValues(now)
+      graph.gain.gain.setValueAtTime(0.0001, now)
+      graph.gain.gain.linearRampToValueAtTime(0.6, now + 1.8)
+    } else {
+      track.volume = 0
+      fade.current = gsap.to(track, { volume: 0.6, duration: 1.8, ease: 'power1.out' })
+    }
+    void track.play().catch(() => {})
   }
 
   const stop = () => {
     const track = audio.current
     if (!track) return
+    window.clearTimeout(stopTimer.current)
     fade.current?.kill()
-    fade.current = gsap.to(levelFor(track), {
-      value: 0,
-      duration: .6,
+    const graph = (track as WiredAudio).__eqGraph
+    if (graph) {
+      const ctx = graph.analyser.context as AudioContext
+      const now = ctx.currentTime
+      graph.gain.gain.cancelScheduledValues(now)
+      graph.gain.gain.setValueAtTime(graph.gain.gain.value, now)
+      graph.gain.gain.linearRampToValueAtTime(0, now + 0.6)
+      stopTimer.current = window.setTimeout(() => {
+        track.pause()
+        track.currentTime = 0
+      }, 620)
+      return
+    }
+    fade.current = gsap.to(track, {
+      volume: 0,
+      duration: 0.6,
       ease: 'power1.in',
       onComplete: () => {
         track.pause()
@@ -204,7 +244,10 @@ export function InspectEgg() {
       )}
       {stage === 'idle' && <PullEgg onTrigger={launch} />}
       {trail && <Flight onLand={() => setStage('dialog')} onDone={() => setTrail(false)} />}
-      {stage === 'dialog' && <CarePackage onStart={play} onClosed={(started) => setStage(started ? 'inspect' : 'idle')} />}
+      {stage === 'dialog' && <CarePackage onStart={play} onClosed={(destination) => {
+        if (destination === 'player') window.location.assign('/player')
+        else setStage(destination ?? 'idle')
+      }} />}
       {stage === 'inspect' && <Blueprint audio={audio.current} onExit={() => { stop(); setStage('idle') }} />}
     </>,
     document.body,
@@ -434,37 +477,31 @@ function graphFor(audio: WiredAudio): AudioGraph | null {
   return audio.__eqGraph
 }
 
-// Something GSAP can tween as a plain number: the gain if Web Audio is wired,
-// otherwise the element's own volume.
-function levelFor(audio: HTMLAudioElement) {
-  let graph: AudioGraph | null = null
-  try { graph = graphFor(audio) } catch (error) { console.warn('Audio graph unavailable', error) }
-  if (graph) {
-    audio.volume = 1
-    const gain = graph.gain.gain
-    return { get value() { return gain.value }, set value(v: number) { gain.value = v } }
-  }
-  return { get value() { return audio.volume }, set value(v: number) { audio.volume = v } }
-}
-
 function EqMark({ audio }: { audio: HTMLAudioElement | null }) {
   const bars = useRef<(HTMLElement | null)[]>([])
-  const [live, setLive] = useState(false)
+  const [live, setLive] = useState(() => Boolean(audio && !reducedMotion()))
 
-  useEffect(() => {
-    if (!audio || reducedMotion()) return
+  useLayoutEffect(() => {
+    if (!audio || reducedMotion()) {
+      setLive(false)
+      return
+    }
     let analyser: AnalyserNode | null = null
     try { analyser = graphFor(audio)?.analyser ?? null } catch (error) {
       console.warn('EqMark: falling back to the CSS loop', error)
+      setLive(false)
       return
     }
-    if (!analyser) return
+    if (!analyser) {
+      setLive(false)
+      return
+    }
     setLive(true)
     const bins = new Uint8Array(analyser.frequencyBinCount)
     const hz = analyser.context.sampleRate / analyser.fftSize
     const levels = EQ_BANDS.map(() => EQ_FLOOR)
-    const lows = EQ_BANDS.map(() => 1)
-    const highs = EQ_BANDS.map(() => 0)
+    const lows = EQ_BANDS.map(() => 0.08)
+    const highs = EQ_BANDS.map(() => 0.25)
     let frame = 0
     const tick = () => {
       analyser!.getByteFrequencyData(bins)
@@ -474,14 +511,16 @@ function EqMark({ audio }: { audio: HTMLAudioElement | null }) {
         let sum = 0
         for (let b = from; b < to; b++) sum += bins[b]
         const energy = sum / (to - from) / 255
-        lows[i] = energy < lows[i] ? energy : lows[i] + (energy - lows[i]) * EQ_RANGE_RELAX
-        highs[i] = energy > highs[i] ? energy : highs[i] + (energy - highs[i]) * EQ_RANGE_RELAX
+        if (energy > 0.005) {
+          lows[i] = energy < lows[i] ? energy : lows[i] + (energy - lows[i]) * EQ_RANGE_RELAX
+          highs[i] = energy > highs[i] ? energy : highs[i] + (energy - highs[i]) * EQ_RANGE_RELAX
+        }
         // Eased so the bars rest mid-height and kick up on hits instead of hugging the top.
         const raw = Math.pow(Math.min(1, Math.max(0, (energy - lows[i]) / Math.max(EQ_RANGE_MIN, highs[i] * .12, highs[i] - lows[i]))), EQ_CURVE)
         const target = EQ_FLOOR + (1 - EQ_FLOOR) * raw
         levels[i] += (target - levels[i]) * (target > levels[i] ? EQ_ATTACK : EQ_RELEASE)
         const bar = bars.current[i]
-        if (bar) bar.style.height = `${(levels[i] * 100).toFixed(1)}%`
+        if (bar) bar.style.transform = `scaleY(${levels[i].toFixed(3)})`
       })
       frame = requestAnimationFrame(tick)
     }
@@ -724,12 +763,13 @@ function Flight({ onLand, onDone }: { onLand: () => void; onDone: () => void }) 
    center); the package fades out as a gray tray grows from under it into
    the dialog, holding a white card — the logo stripes on top,
    the title and quote, then the CTA. */
-function CarePackage({ onStart, onClosed }: { onStart: () => void; onClosed: (started: boolean) => void }) {
+function CarePackage({ onStart, onClosed }: { onStart: () => void; onClosed: (destination: Destination) => void }) {
   const backdropRef = useRef<HTMLDivElement>(null)
   const shellRef = useRef<HTMLDivElement>(null)
   const glyphRef = useRef<HTMLDivElement>(null)
   const bodyRef = useRef<HTMLDivElement>(null)
-  const startRef = useRef<HTMLButtonElement>(null)
+  const rows = useRef<(HTMLButtonElement | null)[]>([])
+  const [active, setActive] = useState(0)
   const intro = useRef<gsap.Context | null>(null)
   const closing = useRef(false)
   const callbacks = useLatest({ onStart, onClosed })
@@ -746,7 +786,7 @@ function CarePackage({ onStart, onClosed }: { onStart: () => void; onClosed: (st
     const height = body.offsetHeight
     const final = { width: dialogW, height, borderRadius: DIALOG_R, backgroundColor: TRAY, boxShadow: SHADOW }
     // Opened by the pointer, so skip the keyboard ring where the browser allows it.
-    const focusStart = () => startRef.current?.focus({ preventScroll: true, focusVisible: false } as FocusOptions)
+    const focusStart = () => rows.current[0]?.focus({ preventScroll: true, focusVisible: false } as FocusOptions)
 
     intro.current = gsap.context(() => {
       if (reducedMotion()) {
@@ -775,14 +815,14 @@ function CarePackage({ onStart, onClosed }: { onStart: () => void; onClosed: (st
     }
   }, [])
 
-  const close = (started: boolean) => {
+  const close = (destination: Destination) => {
     if (closing.current) return
     closing.current = true
-    if (started) callbacks.current.onStart()
+    if (destination === 'inspect') callbacks.current.onStart()
     intro.current?.kill()
     const shell = shellRef.current
     const backdrop = backdropRef.current
-    if (!shell || !backdrop) return callbacks.current.onClosed(started)
+    if (!shell || !backdrop) return callbacks.current.onClosed(destination)
     const reduced = reducedMotion()
     // The CSS press transition would smear GSAP's per-frame transform.
     shell.style.transition = 'none'
@@ -792,35 +832,62 @@ function CarePackage({ onStart, onClosed }: { onStart: () => void; onClosed: (st
       scale: reduced ? 1 : .96,
       duration: reduced ? .01 : .2,
       ease: 'power2.in',
-      onComplete: () => callbacks.current.onClosed(started),
+      onComplete: () => callbacks.current.onClosed(destination),
     })
   }
   const closeRef = useLatest(close)
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') closeRef.current(false)
+      if (event.key === 'Escape') return closeRef.current(null)
+      if (!['ArrowDown', 'ArrowUp', 'Tab'].includes(event.key)) return
+      event.preventDefault()
+      const step = event.key === 'ArrowUp' || (event.key === 'Tab' && event.shiftKey) ? -1 : 1
+      rows.current[(active + step + choices.length) % choices.length]?.focus()
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [closeRef])
+  }, [closeRef, active])
 
   return (
     <>
-      <div ref={backdropRef} className="egg-backdrop" data-egg aria-hidden="true" onClick={() => close(false)} />
+      <div ref={backdropRef} className="egg-backdrop" data-egg aria-hidden="true" onClick={() => close(null)} />
       <div className="egg-layer" data-egg>
-        <div ref={shellRef} className="egg-shell" role="dialog" aria-modal="true" aria-labelledby="egg-title" aria-describedby="egg-line">
+        <div ref={shellRef} className="egg-shell" role="dialog" aria-modal="true" aria-labelledby="egg-title">
           <div ref={bodyRef} className="egg-body" style={{ width: dialogW }}>
             <div className="egg-card">
-              <div className="egg-head" aria-hidden="true"><BrandStripes /></div>
-              <div className="egg-row">
-                <h2 id="egg-title" className="egg-title">You found something!</h2>
-                <p id="egg-line" className="egg-line">Not all those who wander are lost.</p>
+              <div className="egg-head">
+                <BrandStripes />
+                <h2 id="egg-title" className="egg-title">Where to?</h2>
               </div>
-              <button ref={startRef} type="button" className="egg-cta" style={{ '--tint': amberTint } as CSSProperties} onClick={() => close(true)}>
-                <span>Enter experience</span>
-                <LuArrowUpRight aria-hidden="true" />
-              </button>
+              <div className="egg-options">
+                <div
+                  className="egg-highlight"
+                  style={{
+                    transform: `translateY(${active * 100}%)`,
+                    '--c': choices[active].color,
+                  } as CSSProperties}
+                />
+                {choices.map(({ id, label, color, path }, index) => (
+                  <button key={id} ref={el => { rows.current[index] = el }}
+                    type="button" className="egg-cta" tabIndex={active === index ? 0 : -1}
+                    style={{ '--c': color } as CSSProperties}
+                    onFocus={() => setActive(index)}
+                    onPointerMove={event => {
+                      if (event.pointerType === 'mouse' && active !== index) event.currentTarget.focus({ preventScroll: true })
+                    }}
+                    onClick={() => close(id === 'random' ? (Math.random() < .5 ? 'inspect' : 'player') : id)}>
+                    <svg width="18" height="18" viewBox="-0.4 -0.4 9.8 9.8" fill="currentColor" stroke="currentColor" strokeWidth="0.35" strokeLinejoin="miter" aria-hidden="true">
+                      <path fillRule="evenodd" d={path} />
+                    </svg>
+                    {label}
+                    {active === index && <LuCornerDownLeft strokeWidth={2.25} aria-hidden="true" />}
+                  </button>
+                ))}
+              </div>
+              <div className="egg-keys" aria-hidden="true">
+                <span>↑ ↓ Navigate</span><span>↵ Select</span><span>Esc Close</span>
+              </div>
             </div>
           </div>
         </div>
@@ -878,7 +945,7 @@ function measure(): Layout {
     const tag = el.tagName.toUpperCase()
     if (SKIP.has(tag) || el.hasAttribute('data-egg')) return
     const style = getComputedStyle(el)
-    if (style.display === 'none') return
+    if (style.display === 'none' || style.visibility === 'hidden' || el.getAttribute('aria-hidden') === 'true') return
     const rect = el.getBoundingClientRect()
     // Sticky and fixed boxes move against the document as the page scrolls, so
     // they and everything inside them are drawn on a sheet that follows them.
@@ -1028,7 +1095,9 @@ function facadePieces(root: Element) {
   const found = new Set<Element>()
   const walk = (el: Element) => {
     const tag = el.tagName.toUpperCase()
-    if (SKIP.has(tag) || el.hasAttribute('data-egg') || getComputedStyle(el).display === 'none') return
+    if (SKIP.has(tag) || el.hasAttribute('data-egg') || el.getAttribute('aria-hidden') === 'true') return
+    const style = getComputedStyle(el)
+    if (style.display === 'none' || style.visibility === 'hidden') return
     const hasText = Array.from(el.childNodes).some((node) => node.nodeType === Node.TEXT_NODE && node.textContent?.trim())
     if (REPLACED.has(tag) || hasText) {
       // Transforms skip plain inline boxes, so a link or span falls with its block.

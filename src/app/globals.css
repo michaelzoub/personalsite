@@ -717,28 +717,24 @@ button { font:inherit; }
    stripes up top, title and quote, then the CTA. */
 .egg-body { position:absolute; top:50%; left:50%; box-sizing:border-box; padding:8px; opacity:0; visibility:hidden; transform:translate(-50%,-50%); }
 .egg-card { overflow:hidden; border-radius:10px; background:#fff; }
-.egg-head { padding:22px 24px 0; line-height:0; }
-.egg-head svg { display:block; }
-.egg-row { padding:26px 24px 24px; }
-.egg-title { margin:0; color:var(--ink); font-size:15px; line-height:1.5; font-weight:600; letter-spacing:-.011em; }
-.egg-line { margin:4px 0 0; color:var(--muted); font-size:15px; line-height:1.55; letter-spacing:-.006em; }
-.egg-cta { position:relative; display:flex; justify-content:space-between; align-items:center; width:calc(100% - 24px); margin:6px 12px 10px; padding:11px 12px; border:0; border-radius:6px; background:transparent; color:var(--ink); font:inherit; font-size:15px; line-height:1.5; font-weight:500; letter-spacing:-.011em; text-align:left; cursor:pointer; transition:background-color 180ms ease; }
-.egg-cta svg { width:15px; height:15px; color:var(--muted); transition:transform 180ms var(--ease-out),color 150ms ease; }
-.egg-cta:focus-visible { outline:0; box-shadow:inset 0 0 0 2px rgba(26,35,49,.2); }
-@media (hover:hover) and (pointer:fine) {
-  .egg-cta:hover { background-color:var(--tint); }
-  .egg-cta:hover svg { color:var(--ink); transform:translate(1px,-1px); }
-}
-@media (max-width:420px) {
-  .egg-head { padding:18px 18px 0; }
-  .egg-row { padding:22px 18px 20px; }
-  .egg-cta { width:calc(100% - 12px); margin:6px 6px 6px; }
-}
+.egg-head { display:flex; align-items:center; gap:12px; padding:20px 22px 16px; }
+.egg-title { margin:0; color:var(--ink); font-size:15px; line-height:1.5; font-weight:600; }
+.egg-options { position:relative; margin:0 10px 10px; }
+.egg-highlight { position:absolute; inset:0 0 auto; height:46px; border-radius:7px; background:color-mix(in srgb,var(--c,#B74E2D) 11%,transparent); transition:transform 150ms var(--ease-out),background-color 150ms var(--ease-out); }
+.egg-cta { position:relative; display:flex; align-items:center; gap:14px; width:100%; height:46px; padding:0 12px; border:0; border-radius:7px; background:transparent; color:var(--ink); font:inherit; font-size:15px; cursor:pointer; }
+.egg-cta svg { color:var(--c); }
+.egg-cta svg + svg { margin-left:auto; color:var(--muted); }
+.egg-cta:focus-visible { outline:none; }
+.egg-keys { display:flex; gap:18px; border-top:1px solid var(--line); padding:13px 22px; font-size:12px; color:var(--muted); }
+.egg-keys span:last-child { margin-left:auto; }
+@media (pointer:coarse), (max-width:360px) { .egg-keys { display:none; } }
+@media (prefers-reduced-motion:reduce) { .egg-highlight { transition:none; } }
 
 /* Egg state only: the settled facade turns light blue. Every tinted color is
    a token here, so the entrance wash is one GSAP tween over these on main
    (tintFacade in InspectEgg.tsx); this rule holds the settled state. */
 html[data-egg-blue] main { --ink:#6f9de6; --muted:#97bbef; --date-ink:#97bbef; --faint:#97bbef; --prose-ink:#6f9de6; }
+html[data-egg-blue] .project-label-image img { filter:brightness(0) saturate(100%) invert(74%) sepia(24%) saturate(820%) hue-rotate(188deg) brightness(98%) contrast(94%); opacity:.9; }
 html[data-inspect] body { background-image:linear-gradient(rgba(15,28,48,.035) 1px,transparent 1px),linear-gradient(90deg,rgba(15,28,48,.035) 1px,transparent 1px); background-size:8px 8px; }
 .bp-grain { position:fixed; inset:0; z-index:39; pointer-events:none; mix-blend-mode:multiply; background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 .06 0 0 0 0 .11 0 0 0 0 .19 0 0 0 .55 -.12'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E"); transition:opacity 220ms var(--ease-out); }
 .bp-grain[data-leaving] { opacity:0; }
@@ -780,7 +776,7 @@ html[data-inspect] body { background-image:linear-gradient(rgba(15,28,48,.035) 1
 .egg-hud-mark i:nth-child(3) { animation-duration:1960ms; animation-delay:-600ms; }
 .egg-hud-mark i:nth-child(4) { animation-duration:2380ms; animation-delay:-1720ms; }
 .egg-hud-mark i:nth-child(5) { animation-duration:2080ms; animation-delay:-280ms; }
-.egg-hud-mark[data-live] i { animation:none; }
+.egg-hud-mark[data-live] i { animation:none; transform:scaleY(.22); transform-origin:bottom; will-change:transform; }
 .egg-hud-track { overflow:hidden; text-overflow:ellipsis; min-width:0; }
 .egg-hud-track > span:last-child { margin-left:8px; color:var(--muted); }
 .egg-hud button { display:grid; place-items:center; justify-self:end; width:26px; height:26px; border:0; border-radius:8px; background:transparent; color:var(--muted); cursor:pointer; transition:transform 150ms var(--ease-out),background-color 150ms ease,color 150ms ease; }

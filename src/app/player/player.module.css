@@ -1,0 +1,11 @@
+.room {
+  position: fixed;
+  inset: 0;
+  background: #e6dac6;
+}
+.room canvas {
+  width: 100%;
+  height: 100%;
+  transform-origin: top left;
+  touch-action: pinch-zoom;
+}

@@ -1,0 +1,10 @@
+{
+  "name": "player-gpu",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "main": "index.js",
+  "dependencies": {
+    "three": "0.184.0"
+  }
+}

@@ -1,0 +1,123 @@
+.lab {
+  position: fixed;
+  z-index: 71;
+  inset: 0;
+  background: #eae9e5;
+  color: #282727;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+}
+.lab header,
+.lab footer {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 12px 20px;
+  flex-wrap: wrap;
+}
+.lab h1 {
+  font-size: 16px;
+  font-weight: 600;
+  letter-spacing: -0.04em;
+  margin-right: auto;
+}
+.lab header div {
+  display: flex;
+  gap: 2px;
+  padding: 3px;
+  background: #dad9d5;
+  border-radius: 9px;
+}
+.lab button {
+  font-size: 12px;
+  padding: 7px 12px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.lab button:hover {
+  background: #efeee9;
+}
+.lab button[aria-pressed="true"] {
+  color: white;
+  background: #242321;
+}
+.lab section {
+  position: relative;
+  overflow: hidden;
+}
+.lab canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+.lab canvas:first-of-type {
+  pointer-events: auto;
+}
+.lab footer {
+  font:
+    11px var(--font-mono),
+    monospace;
+}
+.lab footer span:first-child {
+  margin-right: auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.lab a:hover {
+  text-decoration: underline;
+}
+.lab footer {
+  flex-wrap: nowrap;
+}
+.lab label {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  font-variant-numeric: tabular-nums;
+  min-width: 195px;
+}
+.lab input {
+  width: 80px;
+  accent-color: #333;
+  cursor: ew-resize;
+}
+.line {
+  position: absolute;
+  inset-block: 0;
+  width: 1px;
+  background: white;
+  box-shadow: 0 0 3px #0008;
+}
+@media (max-width: 830px) {
+  .lab h1 {
+    display: none;
+  }
+  .lab header,
+  .lab footer {
+    justify-content: center;
+    gap: 6px;
+    padding: 8px;
+  }
+  .lab button {
+    padding: 7px 10px;
+  }
+  .lab footer {
+    flex-wrap: wrap;
+  }
+  .lab footer span:first-child {
+    width: 100%;
+    text-align: center;
+    line-height: 16px;
+  }
+  .lab footer span:nth-of-type(2) {
+    display: none;
+  }
+  .lab label {
+    min-width: 180px;
+    gap: 4px;
+  }
+}

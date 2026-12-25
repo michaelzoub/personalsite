@@ -72,28 +72,18 @@ const selectedWork = [
   ...projects.filter((p) => p.id !== 'mapbench' && p.id !== 'minereconstruct'),
 ]
 
-const labelPixels: Record<string, { at: number; seed: number; cols: number; colors: readonly string[] }> = {
+const labelPixels: Record<string, { at: number; seed: number; cols: number; accents: readonly string[] }> = {
   mapbench: {
     at: 560,
     seed: 21,
     cols: 20,
-    colors: [
-      '#09090b', '#09090b', '#09090b', '#09090b', '#09090b', '#09090b',
-      '#141417', '#141417', '#141417', '#141417', '#141417',
-      '#1e1e22', '#1e1e22', '#1e1e22',
-      '#ffffff', '#ffffff', '#e4e4e7',
-    ],
+    accents: ['#ffffff', '#e4e4e7'],
   },
   minereconstruct: {
     at: 820,
     seed: 37,
     cols: 22,
-    colors: [
-      '#050506', '#050506', '#050506', '#050506', '#050506', '#050506', '#050506', '#050506',
-      '#0e0e11', '#0e0e11', '#0e0e11', '#0e0e11', '#0e0e11', '#0e0e11', '#0e0e11',
-      '#18181d', '#18181d', '#18181d', '#18181d', '#18181d',
-      '#3b82f6', '#60a5fa', '#7dd3fc', '#c9b458', '#ffffff',
-    ],
+    accents: ['#3b82f6', '#60a5fa', '#7dd3fc', '#c9b458', '#ffffff'],
   },
 }
 
@@ -443,7 +433,7 @@ export default function Home() {
                                   rows={3}
                                   seed={labelPixels[item.id].seed}
                                   at={labelPixels[item.id].at}
-                                  colors={labelPixels[item.id].colors}
+                                  accents={labelPixels[item.id].accents}
                                 >
                                   <span>{item.label.text}</span>
                                   {item.label.image && (

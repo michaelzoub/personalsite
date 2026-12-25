@@ -1,0 +1,1711 @@
+import { vinylMaterial, vinylRadius } from "./vinyl";
+import { createMicroSurfaces, createProceduralWoodTexture } from "./materials";
+import {
+  sleevePrint,
+  keyPrint,
+  screenPrint,
+  portLabelPrint,
+} from "./printing";
+import { RectAreaLightUniformsLib } from "three/examples/jsm/lights/RectAreaLightUniformsLib.js";
+import { createAlbum, radiusAt, timeAt } from "./album";
+import * as T from "three";
+import { RoundedBoxGeometry } from "three/examples/jsm/geometries/RoundedBoxGeometry.js";
+
+function surface(
+  w: number,
+  h: number,
+  paint: (c: CanvasRenderingContext2D) => void,
+) {
+  const canvas = document.createElement("canvas");
+  canvas.width = w;
+  canvas.height = h;
+  paint(canvas.getContext("2d")!);
+  const map = new T.CanvasTexture(canvas);
+  map.colorSpace = T.SRGBColorSpace;
+  map.anisotropy = 8;
+  return map;
+}
+
+export type PlayerFrame = {
+  scene: T.Scene;
+  camera: T.PerspectiveCamera;
+  studio: T.Scene;
+  width: number;
+  height: number;
+  view: (stop: 0 | 1 | 2) => void;
+  wood?: T.MeshStandardMaterial;
+  redraw?: () => void;
+};
+
+export function createPlayer(
+  canvas: HTMLCanvasElement,
+  covers: string[],
+  audio: HTMLAudioElement,
+  lab?: (frame: PlayerFrame) => void,
+) {
+  const renderer = new T.WebGLRenderer({
+    canvas,
+    alpha: true,
+    antialias: true,
+  });
+  renderer.toneMapping = T.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 1.06;
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.autoUpdate = false;
+  renderer.shadowMap.needsUpdate = true;
+  renderer.shadowMap.type = T.VSMShadowMap;
+  const scene = new T.Scene();
+  const camera = new T.PerspectiveCamera(20, 1, 1, 240);
+  const pmrem = new T.PMREMGenerator(renderer);
+  // Prefilter a broad window and a dim warm bounce for specular reflections.
+  const studio = new T.Scene();
+  studio.background = new T.Color(0.25, 0.245, 0.235);
+  const panel = new T.PlaneGeometry();
+  const softboxGrad = surface(256, 256, (c) => {
+    const g = c.createRadialGradient(128, 128, 18, 128, 128, 128);
+    g.addColorStop(0, "#ffffff");
+    g.addColorStop(0.62, "#f0f0f0");
+    g.addColorStop(0.88, "#8a8a8a");
+    g.addColorStop(1, "#000000");
+    c.fillStyle = g;
+    c.fillRect(0, 0, 256, 256);
+  });
+  function card(
+    x: number,
+    y: number,
+    z: number,
+    w: number,
+    h: number,
+    color: T.Color,
+    soft = false,
+  ) {
+    const source = new T.Mesh(
+      panel,
+      new T.MeshBasicMaterial({
+        color,
+        map: soft ? softboxGrad : null,
+      }),
+    );
+    source.position.set(x, y, z);
+    source.scale.set(w, h, 1);
+    source.lookAt(0, 0, 0);
+    studio.add(source);
+    return source.material;
+  }
+  const windowLight = card(-6, 5.2, 1.2, 5.6, 7.6, new T.Color(7.6, 7.7, 7.9), true);
+  const overheadFill = card(0.5, 8.5, -1.5, 6.5, 4.2, new T.Color(2.4, 2.45, 2.55), true);
+  const reflection = card(5.2, 2.2, -3, 1.8, 6.5, new T.Color(3.5, 2.95, 2.45), true);
+  const rimStrip = card(4.5, 4.6, 4.2, 1.1, 5.8, new T.Color(3.1, 3.25, 3.55), true);
+  const floorBounce = card(0, -5, 0, 12, 12, new T.Color(0.22, 0.17, 0.13));
+  const env = pmrem.fromScene(studio, 0.02);
+  panel.dispose();
+  softboxGrad.dispose();
+  windowLight.dispose();
+  overheadFill.dispose();
+  reflection.dispose();
+  rimStrip.dispose();
+  floorBounce.dispose();
+  pmrem.dispose();
+  scene.environment = env.texture;
+  scene.environmentIntensity = 0.84;
+  RectAreaLightUniformsLib.init();
+  const softbox = new T.RectAreaLight(0xfff4e6, 1.9, 5.5, 3.5);
+  softbox.position.set(-2.4, 9, 1.2);
+  softbox.lookAt(1.64, 4, 0);
+  scene.add(softbox);
+  const sun = new T.DirectionalLight(0xfff3e2, 1.18);
+  sun.position.set(-6.5, 11.5, 2.8);
+  sun.target.position.set(1.64, 4, 0);
+  scene.add(sun.target);
+  sun.castShadow = true;
+  const shadowSize = window.matchMedia("(pointer: coarse)").matches
+    ? 1024
+    : 2048;
+  sun.shadow.mapSize.set(shadowSize, shadowSize);
+  Object.assign(sun.shadow.camera, {
+    left: -6,
+    right: 6,
+    top: 6,
+    bottom: -6,
+    near: 0.1,
+    far: 30,
+  });
+  sun.shadow.normalBias = 0.0016;
+  sun.shadow.radius = shadowSize / 460;
+  sun.shadow.blurSamples = 10;
+  sun.shadow.intensity = 0.84;
+  sun.shadow.bias = -0.00006;
+  scene.add(sun, new T.HemisphereLight(0xffffff, 0xe5e3e2, 0.44));
+  const micro = createMicroSurfaces();
+  const material = (
+    color: number,
+    metalness = 0,
+    roughness = 0.52,
+    map: T.Texture | null = null,
+  ) => new T.MeshStandardMaterial({ color, metalness, roughness, map });
+  const physical = (params: T.MeshPhysicalMaterialParameters) =>
+    new T.MeshPhysicalMaterial(params);
+
+  const manager = new T.LoadingManager();
+  const loader = new T.TextureLoader(manager);
+  function scanned(id: string, color: number, repeat: number, relief: number) {
+    function texture(channel: string) {
+      const tex = loader.load(
+        "/player-materials/" + id + "_" + channel + "_1k.jpg",
+      );
+      tex.wrapS = tex.wrapT = T.RepeatWrapping;
+      tex.repeat.setScalar(repeat);
+      tex.anisotropy = 8;
+      return tex;
+    }
+    const albedo = texture("diff");
+    albedo.colorSpace = T.SRGBColorSpace;
+    const finish = material(color, 0, 0.83, albedo);
+    finish.normalMap = texture("nor_gl");
+    finish.normalScale.setScalar(relief);
+    finish.roughnessMap = texture("rough");
+    return finish;
+  }
+  const wood = scanned("wood_table_001", 0xffffff, 2.4, 0.18);
+  wood.map?.dispose();
+  wood.map = createProceduralWoodTexture({
+    resolution: 1024,
+    baseColor: "#b58b63",
+    grainColor: "#755132",
+    variance: 0.75,
+    grainFreq: 2.2,
+    uvScale: 2.4,
+  });
+  wood.roughnessMap = null;
+  wood.roughness = 0.76;
+  const chrome = physical({
+      color: 0xc8c9c8,
+      metalness: 0.92,
+      roughness: 0.24,
+      normalMap: micro.brushedNormal,
+      normalScale: new T.Vector2(0.035, 0.035),
+      roughnessMap: micro.brushedRough,
+      clearcoat: 0.12,
+      clearcoatRoughness: 0.14,
+      envMapIntensity: 1.25,
+    }),
+    ivory = physical({
+      color: 0xe6e4df,
+      metalness: 0.02,
+      roughness: 0.38,
+      ior: 1.5,
+      normalMap: micro.polymerNormal,
+      normalScale: new T.Vector2(0.035, 0.035),
+      roughnessMap: micro.polymerRough,
+      clearcoat: 0.06,
+      clearcoatRoughness: 0.36,
+    }),
+    ink = physical({
+      color: 0x1e1f22,
+      metalness: 0.06,
+      roughness: 0.46,
+      ior: 1.5,
+      normalMap: micro.polymerNormal,
+      normalScale: new T.Vector2(0.04, 0.04),
+      roughnessMap: micro.polymerRough,
+    }),
+    orange = physical({
+      color: 0xfd4008,
+      metalness: 0.0,
+      roughness: 0.56,
+      ior: 1.5,
+      normalMap: micro.polymerNormal,
+      normalScale: new T.Vector2(0.025, 0.025),
+      roughnessMap: micro.polymerRough,
+    });
+  if (wood.normalMap) {
+    wood.normalMap.wrapS = wood.normalMap.wrapT = T.MirroredRepeatWrapping;
+    wood.normalMap.repeat.setScalar(1.4);
+  }
+  function mesh(
+    geometry: T.BufferGeometry,
+    mat: T.Material,
+    x: number,
+    y: number,
+    z: number,
+  ) {
+    const obj = new T.Mesh(geometry, mat);
+    obj.position.set(x, y, z);
+    // Variance shadows include receivers. Keep transparent decals out of the depth pass.
+    obj.receiveShadow = obj.castShadow = !(
+      mat instanceof T.MeshBasicMaterial || mat.transparent
+    );
+    scene.add(obj);
+    return obj;
+  }
+  function box(
+    mat: T.Material,
+    x: number,
+    y: number,
+    z: number,
+    w: number,
+    h: number,
+    d: number,
+    r = 0.025,
+  ) {
+    return mesh(new RoundedBoxGeometry(w, h, d, 8, r), mat, x, y, z);
+  }
+  function disc(
+    mat: T.Material,
+    x: number,
+    y: number,
+    z: number,
+    r: number,
+    h: number,
+    bevel = Math.min(0.004, r * 0.08, h * 0.22),
+  ) {
+    if (bevel > 0.0004 && h > bevel * 2.2) {
+      const half = h / 2;
+      const pts = [
+        new T.Vector2(0, -half),
+        new T.Vector2(Math.max(0.0005, r - bevel), -half),
+        new T.Vector2(r, -half + bevel),
+        new T.Vector2(r, half - bevel),
+        new T.Vector2(Math.max(0.0005, r - bevel), half),
+        new T.Vector2(0, half),
+      ];
+      return mesh(
+        new T.LatheGeometry(pts, r > 1 ? 256 : 96),
+        mat,
+        x,
+        y,
+        z,
+      );
+    }
+    return mesh(
+      new T.CylinderGeometry(r, r, h, r > 1 ? 512 : 256),
+      mat,
+      x,
+      y,
+      z,
+    );
+  }
+  function face(
+    map: T.Texture,
+    x: number,
+    y: number,
+    z: number,
+    w: number,
+    h: number,
+  ) {
+    return mesh(
+      new T.PlaneGeometry(w, h),
+      material(0xffffff, 0, 0.65, map),
+      x,
+      y,
+      z,
+    );
+  }
+
+  const center = 1.64;
+  const trim = physical({
+    color: 0x252629,
+    metalness: 0.22,
+    roughness: 0.58,
+    normalMap: micro.beadNormal,
+    normalScale: new T.Vector2(0.025, 0.025),
+    roughnessMap: micro.beadRough,
+  });
+  const lining = material(
+    0xb5b0a7,
+    0.12,
+    0.58,
+    surface(512, 512, (c) => {
+      const gradient = c.createLinearGradient(0, 0, 474, 512);
+      gradient.addColorStop(0, "#eeeae4");
+      gradient.addColorStop(0.6, "#fff");
+      gradient.addColorStop(1, "#d0c6b9");
+      c.fillStyle = gradient;
+      c.fillRect(0, 0, 512, 512);
+    }),
+  );
+  const plaster = surface(1024, 1024, (c) => {
+    const pixels = c.createImageData(1024, 1024);
+    for (let i = 0; i < pixels.data.length; i += 4) {
+      const value =
+        235 + Math.random() * 20 + 6 * Math.sin((i / 4194304) * Math.PI * 2);
+      pixels.data.fill(value, i, i + 3);
+      pixels.data[i + 3] = 255;
+    }
+    c.putImageData(pixels, 0, 0);
+  });
+  plaster.wrapS = plaster.wrapT = T.RepeatWrapping;
+  plaster.repeat.set(10, 5);
+  const wall = mesh(
+    new T.PlaneGeometry(180, 90),
+    material(0xd4cdc0, 0, 1, plaster),
+    0,
+    32,
+    -3.7,
+  );
+  wall.castShadow = false;
+  const parquet = scanned("herringbone_parquet", 0xe1ba91, 8, 0.16);
+  parquet.roughness = 1.5;
+  const floor = mesh(new T.PlaneGeometry(180, 180), parquet, 0, 0, 0);
+  floor.rotation.x = -Math.PI / 2;
+  floor.castShadow = false;
+  const enamel = material(0xeee6d8, 0, 0.48);
+  box(enamel, 0, 0.42, -3.62, 64, 0.84, 0.15);
+  box(enamel, 0, 0.86, -3.59, 64, 0.068, 0.19);
+  box(enamel, 0, 0.065, -3.53, 64, 0.13, 0.105);
+
+  // Project the off-camera window through a softened mullion mask.
+  const daylight = new T.SpotLight(0xffebcc, 235, 0, 0.51, 0.18);
+  daylight.position.set(-9, 12, 5);
+  daylight.target.position.set(2, 1.8, 1);
+  daylight.map = surface(1024, 1024, (c) => {
+    c.fillStyle = "#000";
+    c.fillRect(0, 0, 1024, 1024);
+    c.fillStyle = "#fff";
+    c.filter = "blur(10px)";
+    c.translate(512, 512);
+    c.rotate(0.16);
+    for (const x of [-380, -120, 140])
+      for (const y of [-373, 4]) c.fillRect(x, y, 235, 349);
+  });
+  scene.add(daylight, daylight.target);
+
+  // A pleated paper floor lamp sits just beyond the right end of the cabinet.
+  const lx = 8.96,
+    lz = -1.03;
+  const bulb = new T.PointLight(0xffae56, 16, 8);
+  bulb.position.set(lx, 3.22, lz);
+  scene.add(bulb);
+  disc(trim, lx, 0.07, lz, 0.79, 0.14);
+  disc(trim, lx, 1.77, lz, 0.049, 3.42);
+  const paper = surface(1024, 256, (c) => {
+    for (let x = 0; x < 1024; x++) {
+      const tone = 0.5 + 0.5 * Math.cos((x * Math.PI) / 8);
+      c.fillStyle =
+        "rgb(255," + (208 + tone * 33) + "," + (152 + tone * 45) + ")";
+      c.fillRect(x, 0, 1, 256);
+    }
+    const falloff = c.createLinearGradient(0, 0, 0, 256);
+    falloff.addColorStop(0, "#fff6df99");
+    falloff.addColorStop(0.4, "#ffefc817");
+    falloff.addColorStop(0.95, "#97562443");
+    falloff.addColorStop(1, "#79401e88");
+    c.fillStyle = falloff;
+    c.fillRect(0, 0, 1024, 256);
+  });
+  const shadeGeo = new T.CylinderGeometry(0.39, 1.43, 1.14, 192, 1, true);
+  const sPos = shadeGeo.attributes.position;
+  for (let i = 0; i < sPos.count; i++) {
+    const x = sPos.getX(i);
+    const z = sPos.getZ(i);
+    const r = Math.hypot(x, z);
+    if (r > 0.001) {
+      const a = Math.atan2(z, x);
+      const pleat = 1 + 0.022 * Math.cos(a * 48);
+      sPos.setX(i, x * pleat);
+      sPos.setZ(i, z * pleat);
+    }
+  }
+  shadeGeo.computeVertexNormals();
+  const shadeFabric = new T.MeshStandardMaterial({
+    map: paper,
+    emissiveMap: paper,
+    emissive: new T.Color(0xffdfa8),
+    emissiveIntensity: 0.72,
+    roughness: 0.88,
+    metalness: 0.0,
+    side: T.DoubleSide,
+  });
+  const lampshade = mesh(shadeGeo, shadeFabric, lx, 3.81, lz);
+  lampshade.castShadow = false;
+
+  // High-craft lamp top: turned upper binding collar, E26 brass socket, curved 3-arm spider, and finial.
+  const brass = physical({
+    color: 0xc8a464,
+    metalness: 0.86,
+    roughness: 0.28,
+    normalMap: micro.brushedNormal,
+    normalScale: new T.Vector2(0.025, 0.025),
+    envMapIntensity: 1.15,
+  });
+  const collarPts = [
+    [0.372, 0],
+    [0.415, 0],
+    [0.418, 0.022],
+    [0.41, 0.042],
+    [0.376, 0.042],
+    [0.372, 0.016],
+  ].map(([r, y]) => new T.Vector2(r, y));
+  mesh(new T.LatheGeometry(collarPts, 128), trim, lx, 4.345, lz);
+  const botRim = mesh(
+    new T.TorusGeometry(1.43, 0.012, 12, 128),
+    trim,
+    lx,
+    3.24,
+    lz,
+  );
+  botRim.rotation.x = Math.PI / 2;
+  const socketPts = [
+    [0.052, 0],
+    [0.072, 0.025],
+    [0.072, 0.135],
+    [0.064, 0.155],
+    [0.056, 0.155],
+  ].map(([r, y]) => new T.Vector2(r, y));
+  mesh(new T.LatheGeometry(socketPts, 64), brass, lx, 3.42, lz);
+  for (let k = 0; k < 3; k++) {
+    const ang = (k * Math.PI * 2) / 3;
+    const c = Math.cos(ang),
+      s = Math.sin(ang);
+    const armCurve = new T.CatmullRomCurve3([
+      new T.Vector3(lx + c * 0.382, 4.365, lz + s * 0.382),
+      new T.Vector3(lx + c * 0.24, 4.35, lz + s * 0.24),
+      new T.Vector3(lx + c * 0.08, 4.385, lz + s * 0.08),
+      new T.Vector3(lx, 4.395, lz),
+    ]);
+    mesh(new T.TubeGeometry(armCurve, 20, 0.0085, 10, false), brass, 0, 0, 0);
+  }
+  const finialPts = [
+    [0.048, 0],
+    [0.048, 0.026],
+    [0.032, 0.038],
+    [0.036, 0.055],
+    [0.024, 0.078],
+    [0, 0.085],
+  ].map(([r, y]) => new T.Vector2(r, y));
+  mesh(new T.LatheGeometry(finialPts, 64), brass, lx, 4.37, lz);
+  mesh(
+    new T.SphereGeometry(0.155, 36, 28),
+    new T.MeshStandardMaterial({
+      color: 0xfff6e5,
+      emissive: new T.Color(0xffd28a),
+      emissiveIntensity: 1.4,
+      roughness: 0.32,
+    }),
+    lx,
+    3.7,
+    lz,
+  ).castShadow = false;
+  const flex = new T.CatmullRomCurve3([
+    new T.Vector3(lx, 0.05, lz),
+    new T.Vector3(8.2, 0.04, -1.9),
+    new T.Vector3(8.37, 0.04, -2.84),
+    new T.Vector3(7.1, 0.04, -3.28),
+    new T.Vector3(5, 0.04, -3.1),
+    new T.Vector3(4.6, 0.04, -1.4),
+  ]);
+  mesh(new T.TubeGeometry(flex, 48, 0.022, 8, false), trim, 0, 0, 0);
+
+  // Cloth-bound art books at the edge of the light.
+  const pages = material(0xe1d6b9);
+  let stackHeight = 0;
+  for (const [color, width, depth, height, angle] of [
+    [0x4d221a, 2.23, 2.84, 0.34, 0.14],
+    [0xcfaa74, 2.13, 2.67, 0.21, 0.08],
+    [0x33332c, 1.92, 2.47, 0.28, -0.07],
+  ]) {
+    const cover = material(color);
+    const book = new T.Group();
+    for (const part of [
+      box(pages, 0, height / 2, 0, width - 0.055, height - 0.046, depth - 0.09),
+      box(cover, 0, 0.012, 0, width, 0.024, depth, 0.006),
+      box(cover, 0, height - 0.012, 0, width, 0.024, depth, 0.006),
+      box(cover, -width / 2 + 0.02, height / 2, 0, 0.05, height, depth),
+    ])
+      book.add(part);
+    if (color === 0x33332c) {
+      const coverPrint = surface(384, 494, (c) => {
+        c.fillStyle = "#e6d9b7";
+        c.font = "42px Georgia";
+        c.fillText("Form", 32, 77);
+        c.fillText("& Space", 32, 122);
+        c.fillRect(32, 146, 316, 2);
+        c.strokeStyle = "#bc7a49";
+        c.lineWidth = 4;
+        for (let j = 0; j < 12; j++)
+          c.strokeRect(32 + j * 8, 196 + j * 7, 314 - j * 8, 260 - j * 7);
+      });
+      const title = mesh(
+        new T.PlaneGeometry(width, depth),
+        new T.MeshBasicMaterial({ map: coverPrint, transparent: true }),
+        0,
+        height + 0.003,
+        0,
+      );
+      title.rotation.x = -Math.PI / 2;
+      title.castShadow = false;
+      book.add(title);
+    }
+    book.position.set(7.48, stackHeight, 3.98);
+    book.rotation.y = angle;
+    scene.add(book);
+    stackHeight += height;
+  }
+  const bookShadow = surface(256, 256, (c) => {
+    c.filter = "blur(11px)";
+    c.fillStyle = "#160a05";
+    c.fillRect(27, 25, 202, 206);
+  });
+  const grounding = mesh(
+    new T.PlaneGeometry(3.24, 3.82),
+    new T.MeshBasicMaterial({
+      map: bookShadow,
+      transparent: true,
+      opacity: 0.87,
+      depthWrite: false,
+    }),
+    7.57,
+    0.009,
+    4.03,
+  );
+  grounding.rotation.set(-Math.PI / 2, 0.14, 0, "YXZ");
+  grounding.castShadow = false;
+
+  // Indirect shade along the cabinet and a strip of late sun across the boards.
+  const spill = surface(1024, 1024, (c) => {
+    c.fillStyle = "#28130655";
+    c.fillRect(0, 0, 1024, 1024);
+    c.save();
+    c.translate(512, 520);
+    c.transform(1, -0.34, 0.24, 1, 0, 0);
+    c.filter = "blur(8px)";
+    c.globalCompositeOperation = "destination-out";
+    for (const x of [-460, -198, 64]) c.fillRect(x, 0, 243, 172);
+    c.globalCompositeOperation = "source-over";
+    c.fillStyle = "#ffb95d4d";
+    for (const x of [-460, -198, 64]) c.fillRect(x, 0, 243, 172);
+    c.restore();
+    c.filter = "blur(42px)";
+    c.fillStyle = "#200d05b0";
+    c.fillRect(40, 72, 680, 306);
+  });
+  const pool = mesh(
+    new T.PlaneGeometry(20, 20),
+    new T.MeshBasicMaterial({
+      map: spill,
+      transparent: true,
+      depthWrite: false,
+    }),
+    4,
+    0.003,
+    5,
+  );
+  pool.rotation.x = -Math.PI / 2;
+  pool.castShadow = false;
+  // Three bays on a black steel sled base
+  for (const x of [-3.16, 6.44]) {
+    for (const z of [-1.72, 1.72]) box(trim, x, 0.44, z, 0.16, 0.86, 0.16);
+    box(trim, x, 0.066, 0, 0.16, 0.13, 3.6);
+  }
+  box(trim, center, 0.84, 0, 11.32, 0.14, 4.44);
+  box(wood, center, 2.36, 0, 5.28, 2.94, 4.54, 0.014);
+  box(lining, center, 3.84, 0, 5.22, 0.052, 4.51);
+  box(wood, 5.83, 3.1, 0, 3.18, 4.43, 4.54, 0.02);
+  const weave = surface(512, 768, (c) => {
+    c.fillStyle = "#242220";
+    c.fillRect(0, 0, 512, 768);
+    c.fillStyle = "#413e39";
+    for (let y = 0; y < 768; y += 3)
+      for (let x = y % 2; x < 512; x += 3) c.fillRect(x, y, 1.6, 2);
+  });
+  box(ink, 5.85, 3.1, 2.27, 2.82, 4.11, 0.025);
+  face(weave, 5.85, 3.1, 2.29, 2.78, 4.06);
+  // Recess the collection into the left compartment (non-overlapping flush joints)
+  box(wood, -2.55, 2.36, 0, 3.22, 2.94, 4.54, 0.014);
+  box(wood, -2.55, 4.575, -2.19, 3.0, 1.49, 0.16, 0.014);
+  for (const x of [-4.105, -0.995]) box(wood, x, 4.575, 0, 0.11, 1.49, 4.54, 0.014);
+  box(wood, -2.55, 5.27, -1.475, 3.0, 0.1, 1.27, 0.014);
+  // Upright walnut lid and pale inner panel
+  box(wood, center, 6.32, -2.19, 5.25, 4.98, 0.17);
+  box(lining, center, 6.32, -2.094, 5.21, 4.91, 0.04);
+  box(wood, center, 8.68, -2.48, 5.29, 0.43, 1.03);
+  const glass = new T.MeshPhysicalMaterial({
+    color: 0xeaf4f3,
+    transparent: true,
+    opacity: 0.14,
+    roughness: 0.05,
+    metalness: 0.02,
+    ior: 1.49,
+    reflectivity: 0.9,
+    clearcoat: 1.0,
+    clearcoatRoughness: 0.04,
+    envMapIntensity: 1.35,
+    depthWrite: false,
+  });
+  // Single frameless, open-bottom cast-acrylic shell with thin, slightly rounded edges.
+  // Realistic clearance around the 4.39 x 3.92 chassis, platter, and tonearm.
+  const lidW = 4.44;
+  const lidH = 3.98;
+  const lidD = 0.68;
+  const lidT = 0.028;
+  const lidY = 4.46 + lidH / 2;
+  const lidBackZ = -1.82;
+  const lidMidZ = lidBackZ + lidD / 2;
+
+  // Main pane + left, right, and top/front return walls (open bottom, no frame rails).
+  box(glass, center, lidY, lidBackZ, lidW, lidH, lidT, 0.012).castShadow = false;
+  box(glass, center - lidW / 2 + lidT / 2, lidY, lidMidZ, lidT, lidH, lidD, 0.012).castShadow = false;
+  box(glass, center + lidW / 2 - lidT / 2, lidY, lidMidZ, lidT, lidH, lidD, 0.012).castShadow = false;
+  box(glass, center, lidY + lidH / 2 - lidT / 2, lidMidZ, lidW, lidT, lidD, 0.012).castShadow = false;
+
+  // Two compact rear friction hinges mounted directly to the rear of the chassis.
+  for (const x of [0.16, 3.12]) {
+    box(trim, x, 4.42, lidBackZ - 0.02, 0.24, 0.16, 0.12, 0.008);
+    box(trim, x, 4.5, lidBackZ + 0.02, 0.2, 0.16, 0.07, 0.006);
+    const pin = disc(chrome, x, 4.44, lidBackZ - 0.01, 0.018, 0.28, 0.002);
+    pin.rotation.z = Math.PI / 2;
+  }
+
+  let disposed = false;
+  let pendingDraw = 0;
+  // The camera, transport and pointer can all invalidate the same frame.
+  function draw() {
+    if (disposed || pendingDraw) return;
+    pendingDraw = requestAnimationFrame(() => {
+      pendingDraw = 0;
+      renderer.render(scene, camera);
+      if (lab && loaded)
+        lab({
+          scene,
+          camera,
+          studio,
+          width: canvas.width,
+          height: canvas.height,
+          view(stop) {
+            progress = focused = stop;
+            pose();
+          },
+          wood,
+          redraw: draw,
+        });
+    });
+  }
+  let loaded = false;
+  manager.onLoad = () => {
+    loaded = true;
+    draw();
+  };
+  const jackets = covers.map((url, i) => {
+    const map = loader.load(url);
+    map.colorSpace = T.SRGBColorSpace;
+    map.anisotropy = 8;
+    const z = 0.96 - (i * 2.22) / Math.max(1, covers.length - 1),
+      x = -2.57 + 0.015 * Math.sin(i * 5),
+      y = 3.18 + 0.025 * Math.sin(i * 3);
+    const sleeve = box(
+      material([0x302f32, 0xe6ddcd, 0xb76138, 0x485462][i % 4]),
+      x,
+      y,
+      z,
+      2.91,
+      2.91,
+      0.076,
+      0.009,
+    );
+    sleeve.rotation.x = -0.16;
+    face(map, x, y + 0.006, z + 0.039, 2.9, 2.9).rotation.x = -0.16;
+    return map;
+  });
+
+  // Back sleeve laid flat on the right speaker cabinet.
+  const artwork = surface(2048, 2048, sleevePrint);
+  const sleeve = box(
+    material(0x90451e),
+    5.85,
+    5.343,
+    0.035,
+    2.9,
+    0.055,
+    2.9,
+    0.008,
+  );
+  sleeve.rotation.y = -0.047;
+  const back = mesh(
+    new T.PlaneGeometry(2.895, 2.895),
+    material(0xffffff, 0, 0.84, artwork),
+    5.85,
+    5.372,
+    0.035,
+  );
+  back.rotation.set(-Math.PI / 2, sleeve.rotation.y, 0, "YXZ");
+  back.castShadow = false;
+
+  const paperShade = surface(512, 512, (c) => {
+    c.filter = "blur(6px)";
+    c.fillStyle = "#1a0a02";
+    c.fillRect(17, 17, 478, 478);
+  });
+  const shadowUnderSleeve = mesh(
+    new T.PlaneGeometry(3.13, 3.13),
+    new T.MeshBasicMaterial({
+      map: paperShade,
+      transparent: true,
+      opacity: 0.65,
+      depthWrite: false,
+    }),
+    5.825,
+    5.318,
+    0.06,
+  );
+  shadowUnderSleeve.rotation.copy(back.rotation);
+  shadowUnderSleeve.castShadow = false;
+  const deckStart = scene.children.length;
+  // Low-profile damped hi-fi isolation feet with machined collars.
+  for (const x of [-0.24, 3.52]) {
+    for (const z of [-1.48, 1.76]) {
+      disc(ink, x, 1.50, z, 0.185, 0.16, 0.008);
+      disc(chrome, x, 1.62, z, 0.162, 0.052, 0.004);
+      disc(ink, x, 1.69, z, 0.17, 0.09, 0.004);
+    }
+  }
+  // Compact, low-profile standalone hi-fi plinth with recessed shadow-gap sub-chassis.
+  box(ink, 1.64, 1.775, 0.14, 4.12, 0.07, 3.66, 0.012);
+  const satin = surface(1024, 1024, (c) => {
+    const g = c.createLinearGradient(0, 1024, 1024, 0);
+    g.addColorStop(0, "#b9b9bb");
+    g.addColorStop(0.72, "#ececed");
+    g.addColorStop(1, "#d7d7d7");
+    c.fillStyle = g;
+    c.fillRect(0, 0, 1024, 1024);
+    const pixels = c.getImageData(0, 0, 1024, 1024);
+    for (let i = 0; i < pixels.data.length; i += 4) {
+      const n = Math.random() * 4 - 2;
+      for (let j = 0; j < 3; j++) pixels.data[i + j] += n;
+    }
+    c.putImageData(pixels, 0, 0);
+  });
+  // Project the finish continuously across the bevel, instead of restarting
+  // the gradient on each face of the chassis.
+  const chassis = new RoundedBoxGeometry(4.39, 0.19, 3.92, 16, 0.014);
+  const { position, uv } = chassis.attributes;
+  for (let i = 0; i < position.count; i++) {
+    const height = position.getY(i);
+    uv.setXY(
+      i,
+      0.5 + (position.getX(i) + height * 0.6) / 4.56,
+      0.5 + (height * 0.8 - position.getZ(i)) / 3.92,
+    );
+  }
+  const chassisMat = physical({
+    color: 0xe2e2e4,
+    metalness: 0.34,
+    roughness: 0.46,
+    map: satin,
+    normalMap: micro.beadNormal,
+    normalScale: new T.Vector2(0.045, 0.045),
+    roughnessMap: micro.beadRough,
+    clearcoat: 0.08,
+    clearcoatRoughness: 0.32,
+    envMapIntensity: 1.08,
+  });
+  mesh(chassis, chassisMat, 1.64, 1.905, 0.14);
+  // Bottom-left Teenage Engineering-style POWER & OUTPUT front-edge jacks (both facing forward) + compact black labels.
+  const portHoleMat = physical({ color: 0x050507, roughness: 0.9, metalness: 0 });
+  const frontPorts: { x: number; label: string; bg: string; fg: string; powerPin?: boolean }[] = [
+    { x: -0.18, label: "POWER", bg: "#16171a", fg: "#f4f3ee", powerPin: true },
+    { x: 0.16, label: "OUTPUT", bg: "#16171a", fg: "#ff4f00" },
+  ];
+  for (const p of frontPorts) {
+    // Machined collar & recessed dark jack bore on the front face (z = 2.10).
+    const collar = disc(chrome, p.x, 1.905, 2.101, 0.048, 0.016, 0.002);
+    collar.rotation.x = Math.PI / 2;
+    const bore = disc(portHoleMat, p.x, 1.905, 2.107, 0.03, 0.012, 0.001);
+    bore.rotation.x = Math.PI / 2;
+    if (p.powerPin) {
+      const pin = disc(chrome, p.x, 1.905, 2.106, 0.01, 0.014, 0.001);
+      pin.rotation.x = Math.PI / 2;
+    }
+    const tabTex = surface(512, 180, portLabelPrint(p.label, p.bg, p.fg));
+    const tab = mesh(
+      new T.PlaneGeometry(0.25, 0.095),
+      new T.MeshStandardMaterial({
+        map: tabTex,
+        roughness: 0.45,
+        metalness: 0.05,
+        polygonOffset: true,
+        polygonOffsetFactor: -1,
+      }),
+      p.x,
+      2.002,
+      2.005,
+    );
+    tab.rotation.x = -Math.PI / 2;
+    tab.castShadow = false;
+  }
+  // Matte black plugs & curving cables seated in both POWER and OUTPUT jacks.
+  const plugMat = physical({
+    color: 0x16171a,
+    roughness: 0.52,
+    metalness: 0.04,
+    normalMap: micro.polymerNormal,
+    normalScale: new T.Vector2(0.025, 0.025),
+  });
+  for (const [px, drift] of [
+    [-0.18, -0.18],
+    [0.16, 0.14],
+  ]) {
+    const plugBody = disc(plugMat, px, 1.905, 2.18, 0.042, 0.15, 0.004);
+    plugBody.rotation.x = Math.PI / 2;
+    const plugBoot = disc(plugMat, px, 1.905, 2.28, 0.028, 0.068, 0.003);
+    plugBoot.rotation.x = Math.PI / 2;
+    const cord = new T.CatmullRomCurve3([
+      new T.Vector3(px, 1.905, 2.305),
+      new T.Vector3(px, 1.87, 2.41),
+      new T.Vector3(px + drift * 0.12, 1.64, 2.44),
+      new T.Vector3(px + drift * 0.35, 0.4, 2.38),
+      new T.Vector3(px + drift * 0.55, -1.68, 2.34),
+      new T.Vector3(px + drift * 0.8, -1.86, 2.1),
+      new T.Vector3(px + drift, -1.9, 1.55),
+    ]);
+    mesh(new T.TubeGeometry(cord, 48, 0.018, 12, false), plugMat, 0, 0, 0);
+  }
+  // Subtle recessed platter well bezel for realistic manufacturing tolerance.
+  turned(
+    physical({ color: 0x111114, metalness: 0.2, roughness: 0.55 }),
+    1.22,
+    0,
+    [
+      [1.56, 0.0],
+      [1.612, 0.0],
+      [1.615, 0.004],
+      [1.608, 0.007],
+      [1.584, 0.007],
+      [1.58, 0.002],
+    ],
+  );
+  turned(ink, 1.22, 0, [
+    [1.55, 0],
+    [1.571, 0.004],
+    [1.579, 0.012],
+    [1.58, 0.026],
+    [1.58, 0.069],
+  ]);
+  // A turned lip catches a narrow window reflection at the platter edge.
+  turned(chrome, 1.22, 0, [
+    [1.565, 0.061],
+    [1.583, 0.065],
+    [1.59, 0.074],
+    [1.59, 0.161],
+    [1.586, 0.173],
+    [1.575, 0.179],
+    [0, 0.179],
+  ]);
+  disc(ink, 1.22, 2.2, 0, 1.532, 0.044, 0.006);
+  // 180g vinyl outer smoothly-rounded rim beneath the grooved top surface.
+  turned(
+    physical({
+      color: 0x08090c,
+      roughness: 0.24,
+      metalness: 0.0,
+      ior: 1.54,
+      clearcoat: 0.32,
+      clearcoatRoughness: 0.14,
+    }),
+    1.22,
+    0,
+    [
+      [1.522, 0.212],
+      [1.538, 0.2125],
+      [1.543, 0.214],
+      [1.546, 0.2165],
+      [1.547, 0.219],
+      [1.546, 0.2215],
+      [1.543, 0.2232],
+      [1.539, 0.2241],
+      [1.522, 0.2241],
+    ],
+  );
+  mesh(
+    new T.CircleGeometry(vinylRadius - 0.004, 512),
+    vinylMaterial(),
+    1.22,
+    2.2242,
+    0,
+  ).rotation.x = -Math.PI / 2;
+  const label = mesh(
+    new T.CircleGeometry(0.49, 256),
+    jackets.length
+      ? physical({
+          color: 0xe3e3e3,
+          metalness: 0,
+          roughness: 0.78,
+          map: jackets[0],
+          normalMap: micro.polymerNormal,
+          normalScale: new T.Vector2(0.02, 0.02),
+        })
+      : orange,
+    1.22,
+    2.228,
+    0,
+  );
+  label.rotation.x = -Math.PI / 2;
+  turned(chrome, 1.22, 0, [
+    [0.034, 0.226],
+    [0.034, 0.308],
+    [0.032, 0.318],
+    [0.025, 0.324],
+    [0, 0.324],
+  ]);
+  // The fixed bearing carries the rotating yoke and the arm's lift axle.
+  const black = physical({
+    color: 0x242427,
+    metalness: 0.18,
+    roughness: 0.62,
+    normalMap: micro.beadNormal,
+    normalScale: new T.Vector2(0.025, 0.025),
+    roughnessMap: micro.beadRough,
+  });
+  const alloy = physical({
+    color: 0x97989b,
+    metalness: 0.58,
+    roughness: 0.48,
+    normalMap: micro.brushedNormal,
+    normalScale: new T.Vector2(0.03, 0.03),
+    roughnessMap: micro.brushedRough,
+    envMapIntensity: 0.95,
+  });
+  // Technics-style metallic grey S-shaped tonearm with larger knurled VTA base.
+  const armMetal = physical({
+    color: 0xb4b6ba,
+    metalness: 0.78,
+    roughness: 0.28,
+    normalMap: micro.brushedNormal,
+    normalScale: new T.Vector2(0.03, 0.03),
+    roughnessMap: micro.brushedRough,
+    clearcoat: 0.1,
+    clearcoatRoughness: 0.2,
+    envMapIntensity: 1.15,
+  });
+  const armDarkMetal = physical({
+    color: 0x62656b,
+    metalness: 0.68,
+    roughness: 0.36,
+    normalMap: micro.brushedNormal,
+    normalScale: new T.Vector2(0.035, 0.035),
+    roughnessMap: micro.brushedRough,
+    envMapIntensity: 1.0,
+  });
+  const parked = 0.14;
+  turned(armMetal, 3.3, -1.08, [
+    [0.39, 0],
+    [0.39, 0.015],
+    [0.386, 0.02],
+    [0.386, 0.075],
+    [0.378, 0.085],
+    [0.335, 0.085],
+    [0.328, 0.098],
+    [0.328, 0.145],
+    [0.318, 0.155],
+    [0, 0.155],
+  ]);
+  for (let k = 0; k < 48; k++) {
+    const a = (k * Math.PI * 2) / 48;
+    const ridge = mesh(
+      new T.BoxGeometry(0.008, 0.056, 0.012),
+      armDarkMetal,
+      3.3 + Math.cos(a) * 0.389,
+      2.048,
+      -1.08 + Math.sin(a) * 0.389,
+    );
+    ridge.rotation.y = -a;
+  }
+  disc(armDarkMetal, 3.3, 2.162, -1.08, 0.275, 0.014, 0.002);
+  disc(armMetal, 3.3, 2.206, -1.08, 0.245, 0.074, 0.004);
+  disc(armDarkMetal, 3.54, 2.175, -0.92, 0.072, 0.048, 0.003);
+  disc(armMetal, 3.54, 2.205, -0.92, 0.062, 0.022, 0.002);
+  disc(armDarkMetal, 3.08, 2.185, -0.94, 0.032, 0.068, 0.002);
+  box(armMetal, 3.02, 2.225, -0.86, 0.018, 0.018, 0.18, 0.004).rotation.y = 0.45;
+  const axis = new T.Vector3(-0.32, 0, 1).normalize();
+  const stylus = { x: 2.66, z: 0.87 };
+  const sCurve = new T.CatmullRomCurve3([
+    new T.Vector3(3.3 + 0.08 * axis.x, 2.36, -1.08 + 0.08 * axis.z),
+    new T.Vector3(3.3 + 0.62 * axis.x + 0.04, 2.36, -1.08 + 0.62 * axis.z + 0.02),
+    new T.Vector3(3.3 + 1.08 * axis.x + 0.15, 2.36, -1.08 + 1.08 * axis.z + 0.05),
+    new T.Vector3(3.3 + 1.44 * axis.x + 0.11, 2.36, -1.08 + 1.44 * axis.z + 0.03),
+    new T.Vector3(stylus.x + 0.12, 2.36, stylus.z - 0.22),
+  ]);
+  // Compute the exact parked position of the S-tube so it sits snugly in the cradle when paused.
+  const pivotOrigin = new T.Vector3(3.3, 2.36, -1.08);
+  const parkedEuler = new T.Euler(-0.044, parked, 0, "YXZ");
+  const parkedPt = sCurve
+    .getPoint(0.56)
+    .clone()
+    .sub(pivotOrigin)
+    .applyEuler(parkedEuler)
+    .add(pivotOrigin);
+  const restX = parkedPt.x;
+  const restZ = parkedPt.z;
+  const saddleY = parkedPt.y - 0.054;
+  const stemH = Math.max(0.1, saddleY - 2.02);
+  disc(armDarkMetal, restX, 2.021, restZ, 0.113, 0.042);
+  disc(armMetal, restX, 2.02 + stemH / 2, restZ, 0.053, stemH);
+  box(black, restX, saddleY, restZ, 0.173, 0.038, 0.109, 0.016);
+  box(black, restX + 0.078, saddleY + 0.05, restZ, 0.024, 0.113, 0.108, 0.012);
+  const armStart = scene.children.length;
+  function arm(mat: T.Material, t: number, r: number, h: number) {
+    const part = disc(
+      mat,
+      3.3 + t * axis.x,
+      2.36,
+      -1.08 + t * axis.z,
+      r,
+      h,
+      Math.min(0.0015, r * 0.05, h * 0.15),
+    );
+    part.quaternion.setFromUnitVectors(new T.Vector3(0, 1, 0), axis);
+  }
+  mesh(new T.TubeGeometry(sCurve, 72, 0.036, 24, false), armMetal, 0, 0, 0);
+  arm(armMetal, -0.18, 0.036, 0.36);
+  arm(armMetal, -0.38, 0.138, 0.24);
+  arm(armDarkMetal, -0.46, 0.141, 0.022);
+  arm(black, -0.258, 0.145, 0.044);
+  arm(armMetal, 0.14, 0.054, 0.09);
+  const axle = disc(chrome, 3.3, 2.36, -1.08, 0.046, 0.43, 0.0018);
+  axle.quaternion.setFromUnitVectors(
+    new T.Vector3(0, 1, 0),
+    new T.Vector3(axis.z, 0, -axis.x),
+  );
+  for (const sign of [-1, 1]) {
+    const x = 3.3 + sign * 0.165 * axis.z,
+      z = -1.08 - sign * 0.165 * axis.x;
+    box(armMetal, x, 2.33, z, 0.066, 0.24, 0.195, 0.008).rotation.y =
+      -Math.atan(0.32);
+  }
+  box(armDarkMetal, 3.3, 2.36, -1.08, 0.22, 0.155, 0.235, 0.009).rotation.y =
+    -Math.atan(0.32);
+  disc(armMetal, 3.3, 2.442, -1.08, 0.068, 0.018, 0.002);
+  disc(chrome, 3.3, 2.453, -1.08, 0.032, 0.008, 0.001);
+  // Bayonet locking collar, headshell, cartridge & finger lift.
+  const collarPos = sCurve.getPoint(0.96);
+  const collarTan = sCurve.getTangent(0.96);
+  const collar = disc(chrome, collarPos.x, 2.36, collarPos.z, 0.052, 0.095, 0.002);
+  collar.quaternion.setFromUnitVectors(new T.Vector3(0, 1, 0), collarTan);
+  const rake = -0.49;
+  function shellPoint(x: number, z: number) {
+    return [
+      stylus.x + x * Math.cos(rake) + z * Math.sin(rake),
+      stylus.z - x * Math.sin(rake) + z * Math.cos(rake),
+    ];
+  }
+  function shell(
+    mat: T.Material,
+    x: number,
+    y: number,
+    z: number,
+    w: number,
+    h: number,
+    d: number,
+    r: number,
+  ) {
+    const [px, pz] = shellPoint(x, z);
+    box(mat, px, y, pz, w, h, d, r).rotation.y = rake;
+  }
+  shell(black, 0, 2.36, -0.074, 0.158, 0.058, 0.33, 0.005);
+  shell(armDarkMetal, 0, 2.299, -0.045, 0.123, 0.067, 0.18, 0.004);
+  shell(orange, 0, 2.271, -0.014, 0.126, 0.029, 0.119, 0.003);
+  shell(armMetal, 0.122, 2.368, -0.11, 0.135, 0.014, 0.036, 0.003);
+  shell(armMetal, 0.192, 2.386, -0.11, 0.036, 0.046, 0.038, 0.004);
+  for (const x of [-0.044, 0.044]) {
+    const [px, pz] = shellPoint(x, -0.082);
+    disc(chrome, px, 2.391, pz, 0.014, 0.006);
+    shell(black, x, 2.395, -0.082, 0.02, 0.003, 0.004, 0.001);
+  }
+  disc(chrome, stylus.x, 2.247, stylus.z, 0.008, 0.022);
+  const armParts = scene.children.slice(armStart);
+  const pivot = new T.Group();
+  pivot.position.set(3.3, 2.36, -1.08);
+  for (const part of armParts) {
+    part.position.sub(pivot.position);
+    pivot.add(part);
+  }
+  scene.add(pivot);
+
+  // Printed glyphs sit directly on the circular dark button caps.
+  const buttonZ = 1.76;
+  function glyph(symbol: string, x: number) {
+    const map = surface(1024, 1024, keyPrint(symbol));
+    map.anisotropy = 16;
+    const mark = mesh(
+      new T.PlaneGeometry(0.15, 0.15),
+      new T.MeshStandardMaterial({
+        map,
+        transparent: true,
+        depthWrite: false,
+        roughness: 0.45,
+        metalness: 0.04,
+        polygonOffset: true,
+        polygonOffsetFactor: -1,
+      }),
+      x,
+      2.035,
+      buttonZ,
+    );
+    mark.rotation.x = -Math.PI / 2;
+    mark.castShadow = false;
+    return mark;
+  }
+  // Turned controls share a radiused shoulder and a dark recessed seat.
+  function turned(mat: T.Material, x: number, z: number, profile: number[][]) {
+    const points = profile.map(([r, y]) => new T.Vector2(r, y));
+    return mesh(
+      new T.LatheGeometry(points, profile[0][0] > 1 ? 512 : 256),
+      mat,
+      x,
+      2,
+      z,
+    );
+  }
+  const soft = surface(256, 256, (c) => {
+    const g = c.createRadialGradient(128, 128, 0, 128, 128, 128);
+    g.addColorStop(0, "#120f0de0");
+    g.addColorStop(0.48, "#120f0d98");
+    g.addColorStop(0.76, "#120f0d2e");
+    g.addColorStop(1, "#120f0d00");
+    c.fillStyle = g;
+    c.fillRect(0, 0, 256, 256);
+  });
+  function contact(
+    x: number,
+    z: number,
+    size: number,
+    opacity: number,
+    y = 2.002,
+  ) {
+    const shade = mesh(
+      new T.PlaneGeometry(size, size),
+      new T.MeshBasicMaterial({
+        map: soft,
+        transparent: true,
+        opacity: opacity * 0.82,
+        depthWrite: false,
+      }),
+      x,
+      y,
+      z,
+    );
+    shade.rotation.x = -Math.PI / 2;
+    shade.castShadow = false;
+    shade.renderOrder = -1;
+  }
+  contact(1.22, 0.025, 3.62, 0.72);
+  contact(3.28, -1.06, 0.84, 0.48);
+  contact(restX, restZ, 0.36, 0.62);
+  const buttons = [2.98, 3.24, 3.5];
+  const charcoal = physical({
+    color: 0x202124,
+    metalness: 0.14,
+    roughness: 0.48,
+    ior: 1.5,
+    normalMap: micro.beadNormal,
+    normalScale: new T.Vector2(0.025, 0.025),
+    roughnessMap: micro.beadRough,
+    clearcoat: 0.06,
+    clearcoatRoughness: 0.36,
+  });
+  const teOrange = physical({
+    color: 0xe85d22,
+    metalness: 0.0,
+    roughness: 0.38,
+    ior: 1.5,
+    normalMap: micro.polymerNormal,
+    normalScale: new T.Vector2(0.02, 0.02),
+    roughnessMap: micro.polymerRough,
+    clearcoat: 0.1,
+    clearcoatRoughness: 0.28,
+  });
+  const socket = physical({
+    color: 0x0a090b,
+    metalness: 0.15,
+    roughness: 0.6,
+  });
+  buttons.forEach((x) => {
+    contact(x - 0.005, buttonZ + 0.02, 0.29, 0.38);
+    // Circular recessed bezel + dark anodized button disc.
+    disc(socket, x, 2.004, buttonZ, 0.116, 0.012, 0.002);
+    disc(charcoal, x, 2.018, buttonZ, 0.108, 0.032, 0.004);
+  });
+  // Recessed high-DPI OLED status strip above the transport keys.
+  const screenCanvas = document.createElement("canvas");
+  screenCanvas.width = 2048;
+  screenCanvas.height = 384;
+  const screenCtx = screenCanvas.getContext("2d")!;
+  screenPrint(screenCtx, { playing: false, side: "A1", track: "RESORT", time: "00:00" });
+  const screenTex = new T.CanvasTexture(screenCanvas);
+  screenTex.colorSpace = T.SRGBColorSpace;
+  screenTex.anisotropy = 16;
+
+  box(socket, 3.24, 2.003, 1.53, 0.74, 0.012, 0.132, 0.003);
+  const screenFace = mesh(
+    new T.PlaneGeometry(0.71, 0.112),
+    new T.MeshPhysicalMaterial({
+      map: screenTex,
+      emissiveMap: screenTex,
+      emissive: new T.Color(0xffffff),
+      emissiveIntensity: 0.84,
+      roughness: 0.1,
+      metalness: 0.0,
+      clearcoat: 0.95,
+      clearcoatRoughness: 0.06,
+      ior: 1.5,
+    }),
+    3.24,
+    2.01,
+    1.53,
+  );
+  screenFace.rotation.x = -Math.PI / 2;
+  screenFace.castShadow = false;
+  let lastScreenKey = "";
+  function updateScreen(active: boolean, seconds: number) {
+    const mins = Math.floor(seconds / 60);
+    const secs = Math.floor(seconds % 60);
+    const time = `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+    const key = `${active}-${time}`;
+    if (key === lastScreenKey) return;
+    lastScreenKey = key;
+    screenPrint(screenCtx, {
+      playing: active,
+      rpm: "33⅓ RPM",
+      side: "A1",
+      track: "RESORT",
+      time,
+    });
+    screenTex.needsUpdate = true;
+  }
+  const knobX = 3.43,
+    knobZ = 0.96;
+  contact(knobX + 0.014, knobZ + 0.032, 0.42, 0.44);
+  disc(socket, knobX, 2.004, knobZ, 0.154, 0.008, 0.0012);
+  turned(alloy, knobX, knobZ, [
+    [0.145, 0],
+    [0.146, 0.0012],
+    [0.146, 0.1165],
+    [0.1445, 0.118],
+    [0.14, 0.118],
+    [0, 0.118],
+  ]);
+  const dot = disc(charcoal, knobX, 2.12, knobZ, 0.009, 0.004);
+  function volume(value: number) {
+    audio.volume = T.MathUtils.clamp(value, 0, 1);
+    const angle = (audio.volume - 0.5) * Math.PI * 1.5;
+    dot.position.x = knobX + 0.095 * Math.sin(angle);
+    dot.position.z = knobZ - 0.095 * Math.cos(angle);
+  }
+  volume(0.8);
+  // Subtle, understated micro-label aligned beneath the rotary level control.
+  const lettering = surface(1000, 400, (c) => {
+    c.fillStyle = "#525156";
+    c.textAlign = "center";
+    c.textBaseline = "middle";
+    c.font = '500 34px "Helvetica Neue", Arial, sans-serif';
+    c.fillText("L E V E L", 500, 200);
+  });
+  const print = mesh(
+    new T.PlaneGeometry(0.65, 0.26),
+    new T.MeshStandardMaterial({
+      map: lettering,
+      transparent: true,
+      depthWrite: false,
+      roughness: 0.48,
+      metalness: 0.06,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+    }),
+    knobX,
+    2.005,
+    knobZ + 0.225,
+  );
+  print.rotation.x = -Math.PI / 2;
+  print.castShadow = false;
+  glyph("previous", buttons[0]);
+  glyph("next", buttons[1]);
+  glyph("play", buttons[2]);
+  for (const part of scene.children.slice(deckStart)) part.position.y += 2.45;
+
+  // Solve the triangle between spindle, pivot and stylus at each groove.
+  const dx = 3.3 - stylus.x,
+    dz = stylus.z + 1.08;
+  const length = Math.hypot(dx, dz);
+  const distance = Math.hypot(2.08, 1.08);
+  function angleFor(radius: number) {
+    return (
+      Math.atan2(dx, dz) -
+      Math.atan2(2.08, 1.08) +
+      Math.acos(
+        (length ** 2 + distance ** 2 - radius ** 2) / (2 * length * distance),
+      )
+    );
+  }
+  const reduced = window.matchMedia("(prefers-reduced-motion: reduce)");
+  let spinFrame = 0,
+    last = 0,
+    start = 0,
+    from = 0,
+    lift = 0,
+    target = parked,
+    moving = false;
+  const album = createAlbum(audio, spin);
+  pivot.rotation.order = "YXZ";
+  pivot.rotation.y = parked;
+  pivot.rotation.x = -0.044;
+  function spin() {
+    cancelAnimationFrame(spinFrame);
+    if (disposed) return;
+    const now = performance.now();
+    const active = !audio.paused && !audio.ended && !audio.error;
+    updateScreen(active, album.time);
+    const next =
+      album.dragging || active ? angleFor(radiusAt(album.time)) : parked;
+    if (album.dragging || reduced.matches) {
+      moving = false;
+      pivot.rotation.y = next;
+      pivot.rotation.x = album.dragging || !active ? -0.044 : 0;
+    } else {
+      if (Math.abs(target - next) > 0.001 || (lifted && !album.dragging)) {
+        start = now;
+        from = pivot.rotation.y;
+        lift = pivot.rotation.x;
+        moving = true;
+      }
+      const t = Math.min(1, (now - start) / 640);
+      if (t === 1) moving = false;
+      const sweep = T.MathUtils.smoothstep(t, 0.16, 0.76);
+      pivot.rotation.y = moving ? T.MathUtils.lerp(from, next, sweep) : next;
+      pivot.rotation.x = moving
+        ? T.MathUtils.lerp(lift, -0.055, T.MathUtils.smoothstep(t, 0, 0.18)) +
+          (active ? 0.055 : 0.011) * T.MathUtils.smoothstep(t, 0.76, 1)
+        : active
+          ? 0
+          : -0.044;
+      if (active && last && audio.readyState >= 3) {
+        const boost = moving ? 1 + 4 * Math.sin(Math.PI * t) : 1;
+        label.rotation.z -=
+          ((Math.min(100, now - last) * Math.PI * 2) / 1800) * boost;
+      }
+    }
+    lifted = album.dragging;
+    target = next;
+    last = active ? now : 0;
+    if (
+      moving ||
+      album.dragging ||
+      reduced.matches ||
+      Math.abs(shadowAngle - pivot.rotation.y) > 0.002 ||
+      shadowLift !== pivot.rotation.x
+    ) {
+      renderer.shadowMap.needsUpdate = true;
+      shadowAngle = pivot.rotation.y;
+      shadowLift = pivot.rotation.x;
+    }
+    draw();
+    if (!reduced.matches && (moving || (active && audio.readyState >= 3)))
+      spinFrame = requestAnimationFrame(spin);
+  }
+  let lifted = false,
+    shadowAngle = 0,
+    shadowLift = 0;
+  reduced.addEventListener("change", spin);
+  const baseShadow = surface(512, 512, (c) => {
+    c.filter = "blur(16px)";
+    c.fillStyle = "#100d0a";
+    c.fillRect(39, 50, 426, 410);
+  });
+  const under = mesh(
+    new T.PlaneGeometry(5.18, 4.45),
+    new T.MeshBasicMaterial({
+      map: baseShadow,
+      transparent: true,
+      opacity: 0.78,
+      depthWrite: false,
+    }),
+    center,
+    3.869,
+    0,
+  );
+  under.rotation.x = -Math.PI / 2;
+  under.castShadow = false;
+  // Soft contact shadow beneath the cabinet
+  const shade = surface(512, 256, (c) => {
+    c.filter = "blur(23px)";
+    c.fillStyle = "#291a10";
+    c.fillRect(74, 64, 364, 128);
+  });
+  for (const [w, d, a] of [
+    [16, 8, 0.68],
+    [19, 10, 0.22],
+  ]) {
+    const shadow = mesh(
+      new T.PlaneGeometry(w, d),
+      new T.MeshBasicMaterial({
+        map: shade,
+        transparent: true,
+        opacity: a,
+        depthWrite: false,
+      }),
+      center,
+      0.005,
+      -0.14,
+    );
+    shadow.rotation.x = -Math.PI / 2;
+    shadow.castShadow = false;
+  }
+
+  // Camera stops: angled deck, overhead, then a square-on sleeve view.
+  let progress = 0,
+    focused: 0 | 1 | 2 = 0,
+    frame = 0;
+  function pose() {
+    const t = T.MathUtils.smoothstep(progress, 0, 1);
+    const zoom = T.MathUtils.smoothstep(progress, 1, 2);
+    const height = T.MathUtils.lerp(
+      Math.max(4.65, 6.32 / camera.aspect),
+      T.MathUtils.lerp(
+        Math.max(5.55, 8.95 / camera.aspect),
+        3.23 / Math.min(1, camera.aspect),
+        zoom,
+      ),
+      t,
+    );
+    const distance =
+      height / (2 * Math.tan(T.MathUtils.degToRad(camera.fov / 2)));
+    const pitch = T.MathUtils.lerp(0.79, Math.PI / 2, t);
+    const yaw = 0.39 * (1 - t);
+    camera.position.set(
+      center +
+        1.82 * t +
+        2.39 * zoom +
+        Math.sin(yaw) * Math.cos(pitch) * distance,
+      4.46 + 0.912 * zoom + Math.sin(pitch) * distance,
+      0.22 * t * (1 - zoom) + 0.035 * zoom + Math.cos(yaw) * Math.cos(pitch) * distance,
+    );
+    camera.rotation.set(-pitch, yaw, sleeve.rotation.y * zoom, "YXZ");
+    draw();
+  }
+  function focus(next: 0 | 1 | 2) {
+    if (next === focused) return;
+    focused = next;
+    canvas.setAttribute("aria-pressed", String(next > 0));
+    cancelAnimationFrame(frame);
+    let last = performance.now();
+    function tick(now: number) {
+      const step =
+        Math.max(0, now - last) / (progress > 1 || focused === 2 ? 680 : 1150);
+      last = now;
+      progress += T.MathUtils.clamp(focused - progress, -step, step);
+      pose();
+      if (progress !== focused) frame = requestAnimationFrame(tick);
+    }
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      progress = next;
+      pose();
+    } else frame = requestAnimationFrame(tick);
+  }
+  const ray = new T.Raycaster();
+  const bay = new T.Box3(
+    new T.Vector3(-0.98, 0.85, -2.3),
+    new T.Vector3(4.26, 8.86, 2.27),
+  );
+  const deck = new T.Box3(
+    new T.Vector3(-0.56, 3.86, -1.83),
+    new T.Vector3(3.84, 4.99, 2.12),
+  );
+  function hitsPlayer(event: MouseEvent) {
+    const rect = canvas.getBoundingClientRect();
+    ray.setFromCamera(
+      new T.Vector2(
+        (2 * (event.clientX - rect.left)) / rect.width - 1,
+        1 - (2 * (event.clientY - rect.top)) / rect.height,
+      ),
+      camera,
+    );
+    return ray.ray.intersectsBox(focused ? deck : bay);
+  }
+
+  const vinylPlane = new T.Plane(new T.Vector3(0, 1, 0), -4.675);
+  function groove() {
+    const point = ray.ray.intersectPlane(vinylPlane, new T.Vector3());
+    return point ? Math.hypot(point.x - 1.22, point.z) : 1.49;
+  }
+  function action(event: MouseEvent) {
+    if (focused === 2) return "return";
+    const hit = hitsPlayer(event);
+    if (focused === 1 && ray.intersectObject(back).length) return "sleeve";
+    if (!hit) return "outside";
+
+    const button = ray.ray.intersectPlane(
+      new T.Plane(new T.Vector3(0, 1, 0), -4.59),
+      new T.Vector3(),
+    );
+    if (button && Math.hypot(button.x - knobX, button.z - knobZ) < 0.26)
+      return "volume";
+    if (button && Math.abs(button.z - buttonZ) < 0.14) {
+      const i = buttons.findIndex((x) => Math.abs(x - button.x) < 0.125);
+      if (i >= 0) return [-1, 1, 0][i];
+    }
+    if (!focused) return "focus";
+    if (groove() <= 1.55 || ray.intersectObject(pivot, true).length)
+      return "record";
+    return "deck";
+  }
+  let dialDrag: { id: number; y: number; value: number } | null = null;
+  let ignoreClick = false;
+  let drag: { id: number; x: number; y: number } | null = null;
+  function down(event: PointerEvent) {
+    ignoreClick = false;
+    if (event.isPrimary && event.button === 0 && action(event) === "volume") {
+      dialDrag = { id: event.pointerId, y: event.clientY, value: audio.volume };
+      canvas.setPointerCapture(event.pointerId);
+      return;
+    }
+    if (event.button !== 0 || !event.isPrimary || action(event) !== "record")
+      return;
+    drag = { id: event.pointerId, x: event.clientX, y: event.clientY };
+    canvas.setPointerCapture(event.pointerId);
+  }
+  function release(event: PointerEvent) {
+    if (dialDrag?.id === event.pointerId) {
+      dialDrag = null;
+      ignoreClick = true;
+      return;
+    }
+    if (!drag || drag.id !== event.pointerId) return;
+    ignoreClick = true;
+    drag = null;
+    if (album.dragging) album.release(event.type !== "pointerup");
+    else if (event.type === "pointerup") album.transport();
+    canvas.style.cursor = "";
+  }
+  function click(event: MouseEvent) {
+    if (ignoreClick) {
+      ignoreClick = false;
+      return;
+    }
+    const target = action(event);
+    if (typeof target === "number") album.transport(target);
+    else focus(target === "sleeve" ? 2 : target === "outside" ? 0 : 1);
+    canvas.style.cursor = "";
+  }
+  function hover(event: PointerEvent) {
+    const target = action(event);
+    if (dialDrag?.id === event.pointerId) {
+      volume(dialDrag.value + (dialDrag.y - event.clientY) / 150);
+      draw();
+      return;
+    }
+    if (target === "volume") {
+      canvas.style.cursor = "ns-resize";
+      return;
+    }
+    if (drag && drag.id === event.pointerId) {
+      if (
+        album.dragging ||
+        Math.hypot(event.clientX - drag.x, event.clientY - drag.y) > 4
+      ) {
+        canvas.style.cursor = "grabbing";
+        album.scrub(timeAt(groove()));
+      }
+      return;
+    }
+    canvas.style.cursor =
+      typeof target === "number"
+        ? "pointer"
+        : target === "record"
+          ? "grab"
+          : target === "focus" || target === "sleeve"
+            ? "zoom-in"
+            : target === "return" || (target === "outside" && focused)
+              ? "zoom-out"
+              : "default";
+  }
+  function key(event: KeyboardEvent) {
+    if (event.repeat) return;
+    if (event.key === "Escape") focus(focused === 2 ? 1 : 0);
+    if (event.key === "Enter") focus(focused === 1 ? 0 : 1);
+    if (event.key.toLowerCase() === "s") focus(focused === 2 ? 1 : 2);
+    if (event.key === " ") {
+      event.preventDefault();
+      album.transport();
+    }
+    if (event.key === "ArrowRight") album.transport(1);
+    if (event.key === "ArrowLeft") album.transport(-1);
+  }
+  canvas.addEventListener("pointerdown", down);
+  canvas.addEventListener("pointerup", release);
+  canvas.addEventListener("pointercancel", release);
+  canvas.addEventListener("lostpointercapture", release);
+  canvas.addEventListener("click", click);
+  canvas.addEventListener("pointermove", hover);
+  canvas.addEventListener("keydown", key);
+  // Pinch zoom normally magnifies the canvas bitmap. Render just the visible
+  // camera sub-frustum instead, keeping pixel cost independent of magnification.
+  const viewport = lab ? null : window.visualViewport;
+  const container = canvas.parentElement!;
+  function resize() {
+    const { clientWidth: w, clientHeight: h } = container;
+    if (!w || !h) return;
+    const zoomed = viewport && viewport.scale > 1.001;
+    const x = zoomed ? viewport.offsetLeft : 0;
+    const y = zoomed ? viewport.offsetTop : 0;
+    const width = zoomed ? viewport.width : w;
+    const height = zoomed ? viewport.height : h;
+    if (!width || !height) return;
+    canvas.style.transform = zoomed
+      ? `translate(${x}px,${y}px) scale(${width / w},${height / h})`
+      : "";
+    if (zoomed) camera.setViewOffset(w, h, x, y, width, height);
+    else camera.clearViewOffset();
+    camera.aspect = w / h;
+    camera.updateProjectionMatrix();
+    const ratio = lab
+      ? Math.min(Math.max(2, window.devicePixelRatio), 2, Math.sqrt(6000000 / (w * h)))
+      : Math.min(
+          Math.max(2, window.devicePixelRatio),
+          Math.sqrt(8500000 / (w * h)),
+          renderer.capabilities.maxTextureSize / Math.max(w, h),
+        );
+    if (
+      canvas.width !== Math.floor(w * ratio) ||
+      canvas.height !== Math.floor(h * ratio)
+    ) {
+      renderer.setDrawingBufferSize(w, h, ratio);
+    }
+    pose();
+  }
+  const observer = new ResizeObserver(resize);
+  observer.observe(container);
+  viewport?.addEventListener("resize", resize);
+  viewport?.addEventListener("scroll", resize);
+  resize();
+  return () => {
+    disposed = true;
+    cancelAnimationFrame(pendingDraw);
+    cancelAnimationFrame(spinFrame);
+    album.dispose();
+    canvas.removeEventListener("pointerdown", down);
+    canvas.removeEventListener("pointerup", release);
+    canvas.removeEventListener("pointercancel", release);
+    canvas.removeEventListener("lostpointercapture", release);
+    reduced.removeEventListener("change", spin);
+    cancelAnimationFrame(frame);
+    canvas.removeEventListener("click", click);
+    canvas.removeEventListener("pointermove", hover);
+    canvas.removeEventListener("keydown", key);
+    observer.disconnect();
+    viewport?.removeEventListener("resize", resize);
+    viewport?.removeEventListener("scroll", resize);
+    scene.traverse((obj) => {
+      if (obj instanceof T.Mesh) {
+        obj.geometry.dispose();
+        obj.material.map?.dispose();
+        obj.material.anisotropyMap?.dispose();
+        obj.material.normalMap?.dispose();
+        obj.material.roughnessMap?.dispose();
+        obj.material.dispose();
+      }
+    });
+    daylight.map?.dispose();
+    micro.dispose();
+    env.dispose();
+    sun.shadow.dispose();
+    renderer.dispose();
+  };
+}
